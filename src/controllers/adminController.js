@@ -1,3 +1,4 @@
+import { statusYuranSQL, manualYuranSQL } from '../utils/yuranStatus.js';
 import db from '../config/db.js';
 import bcrypt from 'bcryptjs';
 import fs from 'fs';
@@ -502,7 +503,6 @@ export const rekodBayarSemulaAngkasa = async (req, res) => {
 // Senarai semua pengguna + status berbayar dikira dinamik
 export const senaraiSemuaAhli = async (req, res) => {
     try {
-        const currentYear = new Date().getFullYear();
         const query = `
             SELECT
                 u.id, u.no_kp, u.nama_pegawai, u.gred_penyandang_sspa AS gred_sspa,
@@ -511,21 +511,13 @@ export const senaraiSemuaAhli = async (req, res) => {
                 u.jenis_potongan, u.yuran_kelab_bulanan, u.status_ahli, u.no_ahli, u.role,
                 u.gambar, u.jawatan_kelab,
                 CASE WHEN u.password IS NOT NULL AND u.password != '' THEN 1 ELSE 0 END AS has_daftar,
-                CASE
-                    WHEN u.jenis_potongan = 'Potongan Biro angkasa' THEN 1
-                    WHEN EXISTS (
-                        SELECT 1 FROM sejarah_bayaran sb
-                        WHERE sb.no_kp = u.no_kp
-                          AND sb.status = 'BERJAYA'
-                          AND YEAR(sb.tarikh_cipta) = ?
-                    ) THEN 1
-                    ELSE 0
-                END AS is_paid
+                ${manualYuranSQL('u')} AS bayar_manual_tahun_ini,
+                ${statusYuranSQL('u')} AS is_paid
             FROM users u
             LEFT JOIN penempatan p ON u.penempatan_id = p.id
             ORDER BY u.nama_pegawai ASC
         `;
-        const [ahli] = await db.query(query, [currentYear]);
+        const [ahli] = await db.query(query);
         res.status(200).json({ success: true, data: ahli });
     } catch (error) {
         console.error("Ralat Senarai Ahli:", error);
@@ -811,17 +803,9 @@ export const getAllResitBayaran = async (req, res) => {
 // ==========================================
 export const getStatistikTunggakan = async (req, res) => {
     try {
-        const currentYear = new Date().getFullYear();
 
         // Klausa "berbayar": Biro Angkasa ATAU ada bayaran BERJAYA tahun ini
-        const paidExpr = `
-            (u.jenis_potongan = 'Potongan Biro angkasa'
-             OR EXISTS (
-                SELECT 1 FROM sejarah_bayaran sb 
-                WHERE sb.no_kp = u.no_kp AND sb.status = 'BERJAYA' 
-                  AND YEAR(sb.tarikh_cipta) = ${db.escape(currentYear)}
-             ))
-        `;
+        const paidExpr = `((${statusYuranSQL('u')}) = 1)`;
 
         const getStats = async (isPaid) => {
             const whereClause = isPaid ? `WHERE ${paidExpr}` : `WHERE NOT ${paidExpr}`;
@@ -867,26 +851,23 @@ export const getStatistikTunggakan = async (req, res) => {
 // ==========================================
 export const getDirektoriBersepadu = async (req, res) => {
     try {
-        const currentYear = new Date().getFullYear();
         const query = `
             SELECT 
                 u.no_kp, u.nama_pegawai AS nama_penuh, u.gred_penyandang_sspa AS gred_sspa,
                 p.nama_penempatan AS penempatan, u.emel AS email, u.phone AS no_tel,
                 u.jenis_potongan, u.status_ahli, u.no_ahli,
-                CASE 
+                CASE
+                    WHEN (${statusYuranSQL('u')}) = 0 THEN 'BELUM BAYAR'
+                    WHEN u.is_paid_override = 1 THEN 'BERBAYAR (DISAHKAN ADMIN)'
                     WHEN u.jenis_potongan = 'Potongan Biro angkasa' THEN 'BERBAYAR (BIRO)'
-                    WHEN EXISTS (
-                        SELECT 1 FROM sejarah_bayaran sb 
-                        WHERE sb.no_kp = u.no_kp AND sb.status = 'BERJAYA' 
-                          AND YEAR(sb.tarikh_cipta) = ?
-                    ) THEN 'BERBAYAR (FPX)'
-                    ELSE 'BELUM BAYAR'
+                    WHEN ${manualYuranSQL('u')} THEN 'BERBAYAR (TRANSFER)'
+                    ELSE 'BERBAYAR (FPX)'
                 END AS status_bayaran
             FROM users u
             LEFT JOIN penempatan p ON u.penempatan_id = p.id
             ORDER BY u.nama_pegawai ASC
         `;
-        const [rows] = await db.query(query, [currentYear]);
+        const [rows] = await db.query(query);
         res.status(200).json({ success: true, data: rows });
     } catch (error) {
         console.error("Ralat Direktori:", error);

@@ -1,4 +1,5 @@
 import db from '../config/db.js';
+import { statusYuranSQL } from './yuranStatus.js';
 
 // =====================================================================
 // HELPER BERSAMA: KEAHLIAN
@@ -47,34 +48,13 @@ export const janaNoAhliBaru = async () => {
  * Peraturan:
  *   - Potongan Biro angkasa -> SENTIASA berbayar (true)
  *   - Bayar secara manual    -> berbayar jika ada sejarah_bayaran
- *                               status 'BERJAYA' untuk tahun semasa
+ *                               status 'BERJAYA' atau pendapatan kategori YURAN bagi tahun semasa
  *
  * @param {string} no_kp
  * @param {string} jenis_potongan  nilai dari users.jenis_potongan
  * @returns {Promise<boolean>}
  */
 export const semakStatusBerbayar = async (no_kp, jenis_potongan) => {
-    // Semak override Super Admin — jika ditetapkan, ia mengatasi semua peraturan
-    const [overrideRows] = await db.query(
-        `SELECT is_paid_override FROM users WHERE no_kp = ?`, [no_kp]
-    );
-    const override = overrideRows[0]?.is_paid_override;
-    if (override === 1) return true;
-    if (override === 0) return false;
-
-    // Biro Angkasa sentiasa berbayar
-    if (jenis_potongan === 'Potongan Biro angkasa') {
-        return true;
-    }
-
-    // Manual: semak rekod bayaran BERJAYA tahun semasa
-    const currentYear = new Date().getFullYear();
-    const [bayaran] = await db.query(`
-        SELECT MAX(YEAR(tarikh_cipta)) AS last_paid_year
-        FROM sejarah_bayaran
-        WHERE no_kp = ? AND status = 'BERJAYA'
-    `, [no_kp]);
-
-    const lastPaidYear = bayaran[0]?.last_paid_year || null;
-    return !!(lastPaidYear && lastPaidYear >= currentYear);
+    const [[ahli]] = await db.query(`SELECT ${statusYuranSQL('u')} AS is_paid FROM users u WHERE u.no_kp = ? LIMIT 1`, [no_kp]);
+    return Number(ahli?.is_paid) === 1;
 };

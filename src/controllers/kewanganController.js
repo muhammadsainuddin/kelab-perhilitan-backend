@@ -1,3 +1,4 @@
+import { validateYuranPendapatan } from '../utils/yuranStatus.js';
 import db from '../config/db.js';
 import fs from 'fs';
 import path from 'path';
@@ -1167,6 +1168,7 @@ export const rekodTransaksi = async (req, res) => {
         : null;
 
     try {
+        const tahunYuran = await validateYuranPendapatan(db, { jenis: jenis, kategori, no_kp_pihak, tarikh });
         await db.query(`
             INSERT INTO transaksi_kewangan
                 (jenis_aliran, kategori, amaun, rujukan, nota, no_kp_pihak, penerima_bayaran, direkod_oleh, tarikh_transaksi, acara_khas_id, fail_dokumen)
@@ -1175,16 +1177,17 @@ export const rekodTransaksi = async (req, res) => {
             jenis, kategori, parseFloat(amaun),
             rujukan || null, nota || null,
             kpPihak, namaPihak, no_kp_admin,
-            tarikh ? new Date(tarikh) : new Date(),
+            tarikh || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
             acaraId, failDokumen,
         ]);
         return res.status(201).json({
             success: true,
-            message: `Rekod ${jenis === 'MASUK' ? 'pemasukan' : 'perbelanjaan'} berjaya disimpan.`,
+            message: tahunYuran ? `Bayaran yuran ahli untuk tahun ${tahunYuran} berjaya direkodkan.` : `Rekod ${jenis === 'MASUK' ? 'pemasukan' : 'perbelanjaan'} berjaya disimpan.`,
+            tahun_yuran: tahunYuran,
         });
     } catch (error) {
         console.error('[KEWANGAN] rekodTransaksi:', error.message);
-        return res.status(500).json({ success: false, message: 'Ralat menyimpan rekod kewangan.' });
+        return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Ralat menyimpan rekod kewangan.' });
     }
 };
 
@@ -1204,9 +1207,10 @@ export const kemaskiniTransaksi = async (req, res) => {
     }
 
     try {
+        const tahunYuran = await validateYuranPendapatan(db, { jenis: jenis_aliran, kategori, no_kp_pihak, tarikh });
         // Ambil state sedia ada (untuk log perubahan + fail_dokumen)
         const [[rekod]] = await db.query(`
-            SELECT jenis_aliran, kategori, amaun, nota, rujukan, penerima_bayaran,
+            SELECT jenis_aliran, kategori, amaun, nota, rujukan, penerima_bayaran, no_kp_pihak,
                    DATE_FORMAT(tarikh_transaksi, '%Y-%m-%d') AS tarikh_asal, fail_dokumen
             FROM transaksi_kewangan WHERE id = ?
         `, [id]);
@@ -1241,7 +1245,7 @@ export const kemaskiniTransaksi = async (req, res) => {
         `, [
             jenis_aliran, kategori, parseFloat(amaun),
             nota || null, rujukan || null, kpPihakUpdate, namaPihakUpdate,
-            tarikh ? new Date(tarikh) : new Date(),
+            tarikh || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
             failDokumenJson, acara_khas_id ? parseInt(acara_khas_id) : null, id
         ]);
 
@@ -1257,6 +1261,7 @@ export const kemaskiniTransaksi = async (req, res) => {
             nota:             rekod.nota || null,
             rujukan:          rekod.rujukan || null,
             penerima_bayaran: rekod.penerima_bayaran || null,
+            no_kp_pihak:      rekod.no_kp_pihak || null,
             tarikh:           rekod.tarikh_asal,
         };
         const selepas = {
@@ -1266,6 +1271,7 @@ export const kemaskiniTransaksi = async (req, res) => {
             nota:             nota || null,
             rujukan:          rujukan || null,
             penerima_bayaran: penerima_bayaran || null,
+            no_kp_pihak:      kpPihakUpdate,
             tarikh:           tarikh || rekod.tarikh_asal,
         };
         await db.query(
@@ -1276,7 +1282,7 @@ export const kemaskiniTransaksi = async (req, res) => {
         return res.status(200).json({ success: true, message: 'Rekod berjaya dikemaskini.' });
     } catch (error) {
         console.error('[KEWANGAN] kemaskiniTransaksi:', error.message);
-        return res.status(500).json({ success: false, message: 'Ralat mengemaskini rekod.' });
+        return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Ralat mengemaskini rekod.' });
     }
 };
 

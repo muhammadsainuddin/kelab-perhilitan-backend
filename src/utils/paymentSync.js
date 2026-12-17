@@ -2,6 +2,7 @@ import db from '../config/db.js';
 import { janaNoAhliBaru } from './keahlianHelper.js';
 import { semakTransaksiBil } from './toyyibpay.js';
 import { janaNoResitManual } from '../controllers/resitController.js';
+import { registration, ensurePenyertaanSchema } from './acaraRuntime.js';
 
 // ============================================================
 // Modul pusat pemprosesan bayaran ToyyibPay.
@@ -117,7 +118,19 @@ export const prosesKedaiBerjaya = async (pesananId) => {
 
 // ── Segerakkan SEMUA bil PENDING (yuran + kedai) dengan ToyyibPay. ──
 //    Dipanggil secara berkala (interval) sebagai jaring keselamatan jika webhook gagal sampai.
+let syncRunning = false;
 export const segerakSemuaPending = async () => {
+    if (syncRunning) return;
+    syncRunning = true;
+    try {
+    try {
+        await ensurePenyertaanSchema();
+        const [bills] = await db.query("SELECT billcode FROM acara_bil_fpx WHERE status = 'PENDING' ORDER BY semakan_akhir ASC, id ASC LIMIT 100");
+        for (const bill of bills) {
+            try { await registration.syncBill(bill.billcode); }
+            catch (e) { console.error('[SYNC ACARA]', e.message); }
+        }
+    } catch (e) { console.error('[SYNC ACARA]', e.message); }
     // Yuran
     try {
         const [pendingYuran] = await db.query(`SELECT billCode FROM sejarah_bayaran WHERE status = 'PENDING'`);
@@ -141,4 +154,5 @@ export const segerakSemuaPending = async () => {
             } catch (e) {}
         }
     } catch (e) { console.error('[SYNC] Ralat segerak kedai:', e.message); }
+    } finally { syncRunning = false; }
 };

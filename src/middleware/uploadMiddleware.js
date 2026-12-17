@@ -151,6 +151,7 @@ export const mampatGambar = async (req, res, next) => {
     if (!files.length) return next();
     try {
         for (const f of files) {
+            if (f.fieldname === 'qr_bayaran') continue;
             if (!f.mimetype || !f.mimetype.startsWith('image/') || f.mimetype === 'image/gif') continue;
             const dir = path.dirname(f.path);
             const namaBaru = path.basename(f.filename, path.extname(f.filename)) + '.webp';

@@ -9,6 +9,7 @@ const TOYYIBPAY_URL         = process.env.TOYYIBPAY_URL         || 'https://dev.
 const SECRET_KEY            = process.env.SECRET_KEY            || '';
 const CATEGORY_CODE_YURAN   = process.env.CATEGORY_CODE_YURAN   || '';
 const CATEGORY_CODE_KEDAI   = process.env.CATEGORY_CODE_KEDAI   || '';
+const CATEGORY_CODE_ACARA   = process.env.CATEGORY_CODE_ACARA   || CATEGORY_CODE_KEDAI;
 
 /**
  * Fungsi Modular untuk Menjana Bil FPX ToyyibPay
@@ -26,9 +27,11 @@ export const janaBilFPX = async ({
     const amountInCents = Math.round(parseFloat(amaun) * 100);
     const billName      = jenis === 'YURAN' ? 'Yuran Kelab PERHILITAN'
                         : jenis === 'KEDAI' ? 'Kedai Kelab PERHILITAN'
+                        : jenis === 'ACARA' ? 'Acara Kelab PERHILITAN'
                         : 'Sumbangan Kelab PERHILITAN';
     const categoryCode  = categoryCodeOverride
-                        || (jenis === 'YURAN' ? CATEGORY_CODE_YURAN : CATEGORY_CODE_KEDAI);
+                        || (jenis === 'YURAN' ? CATEGORY_CODE_YURAN : jenis === 'ACARA' ? CATEGORY_CODE_ACARA : CATEGORY_CODE_KEDAI);
+    if (jenis === 'ACARA' && (!SECRET_KEY || !categoryCode)) throw new Error('Tetapan ToyyibPay acara belum lengkap.');
 
     // ── Resit E-mel Tersuai (Hanya untuk Yuran) ──
     let contentEmail = "";
@@ -65,7 +68,7 @@ export const janaBilFPX = async ({
         userSecretKey: SECRET_KEY,
         categoryCode:  categoryCode,
         billName:      billName,
-        billDescription: keterangan,
+        billDescription: jenis === 'ACARA' ? keterangan.replace(/[^a-zA-Z0-9 _]/g, ' ').slice(0, 100) : keterangan,
         billPriceSetting: 1,
         billPayorInfo:    1,
         billAmount:       amountInCents.toString(),
@@ -77,7 +80,7 @@ export const janaBilFPX = async ({
         billPhone: user.phone || '0123456789',
         billSplitPayment: 0,
         billPaymentChannel: 0,
-        billChargeToCustomer: 1,
+        billChargeToCustomer: jenis === 'ACARA' ? '' : 1,
         billExpiryDate: billExpiryDate
     });
 
@@ -87,6 +90,7 @@ export const janaBilFPX = async ({
 
     // ── Hantar ke API ToyyibPay ──
     const response = await axios.post(TOYYIBPAY_URL, formData.toString(), {
+        timeout: 15000,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
     });
 
@@ -98,6 +102,21 @@ export const janaBilFPX = async ({
     const billUrl = isDev ? `https://dev.toyyibpay.com/${billCode}` : `https://toyyibpay.com/${billCode}`;
 
     return { billCode, billUrl };
+};
+
+// Acara memerlukan amaun dan rujukan sebenar, bukan status callback yang dihantar klien.
+export const transaksiBilAcara = async billCode => {
+    const response = await axios.post(TOYYIBPAY_URL.replace('createBill', 'getBillTransactions'),
+        new URLSearchParams({ billCode, userSecretKey: SECRET_KEY }).toString(),
+        { timeout: 15000, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    if (!Array.isArray(response.data)) throw new Error('Respons semakan bil tidak sah.');
+    return response.data;
+};
+export const tutupBilAcara = async billCode => {
+    const response = await axios.post(TOYYIBPAY_URL.replace('createBill', 'inactiveBill'),
+        new URLSearchParams({ billCode, secretKey: SECRET_KEY }).toString(),
+        { timeout: 15000, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    return response.data?.status === 'success' || response.data?.result === 'Bill is inactive';
 };
 
 /**

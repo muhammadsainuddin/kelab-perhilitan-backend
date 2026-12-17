@@ -1,5 +1,9 @@
+import { statusYuranSQL } from '../utils/yuranStatus.js';
 import db from '../config/db.js';
-import { semakStatusBerbayar } from '../utils/keahlianHelper.js';
+import { ensurePenyertaanSchema } from '../utils/acaraRuntime.js';
+import { daftarPeserta, batalPendaftaran, daftarPesertaAdmin } from './acaraPendaftaranController.js';
+import { normalizeAcaraConfig, jenisUntukKategori } from '../utils/acaraConfig.js';
+import { acaraSaveError } from '../utils/acaraMigration.js';
 
 // Derive jantina dari no_kp — digit akhir ganjil = Lelaki, genap = Perempuan
 const deriveJantina = (no_kp) => {
@@ -65,16 +69,7 @@ const normalizeSenaraiSukan = (val) => {
 const normalizeBenarkan = (val) => (val === true || val === 'true' || val === 1 || val === '1' ? 1 : 0);
 
 // SQL fragment untuk semak status berbayar
-const isPaidSQL = `
-    CASE
-        WHEN u.jenis_potongan = 'Potongan Biro angkasa' THEN 1
-        WHEN EXISTS (
-            SELECT 1 FROM sejarah_bayaran sb
-            WHERE sb.no_kp = u.no_kp AND sb.status = 'BERJAYA' AND YEAR(sb.tarikh_kemaskini) = YEAR(CURDATE())
-        ) THEN 1
-        ELSE 0
-    END
-`;
+const isPaidSQL = statusYuranSQL('u');
 
 // =====================================================================
 // BAHAGIAN A — AHLI
@@ -84,29 +79,28 @@ const isPaidSQL = `
 export const senaraiAcaraAktif = async (req, res) => {
     const no_kp = req.user.no_kp;
     try {
+        await ensurePenyertaanSchema();
+        await db.query("UPDATE penyertaan_acara SET status_bayaran = 'TAMAT_TEMPOH' WHERE kaedah_bayaran_snapshot = 'QR_MANUAL' AND status_bayaran IN ('MENUNGGU_BAYARAN','DITOLAK') AND tamat_bayaran < UTC_TIMESTAMP()");
         const [[user]] = await db.query(`SELECT jantina FROM users WHERE no_kp = ?`, [no_kp]);
         const jantinaSaya = user?.jantina || deriveJantina(no_kp);
 
         const [acara] = await db.query(`
-            SELECT
-                a.id, a.nama_acara, a.jenis_acara, a.keterangan, a.lokasi,
-                a.tarikh_acara, a.tarikh_tutup, a.poster,
-                a.emel_urusetia, a.no_tel_urusetia, a.status,
-                a.senarai_sukan, a.benarkan_pelbagai_sukan, a.had_peserta,
-                a.kategori_jantina, a.link_google_form,
-                (SELECT COUNT(*) FROM penyertaan_acara p WHERE p.acara_id = a.id) AS jumlah_pendaftaran,
-                (SELECT COALESCE(SUM(GREATEST(COALESCE(p.bilangan_orang, 1), 1)), 0) FROM penyertaan_acara p WHERE p.acara_id = a.id) AS jumlah_orang,
+            SELECT a.*,
+                (SELECT p3.id FROM penyertaan_acara p3 WHERE p3.acara_id = a.id AND p3.no_kp = ? ORDER BY p3.id DESC LIMIT 1) AS pendaftaran_id,
+                (SELECT COUNT(*) FROM penyertaan_acara p WHERE p.acara_id = a.id AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')) AS jumlah_pendaftaran,
+                (SELECT COALESCE(SUM(GREATEST(COALESCE(p.bilangan_orang, 1), 1)), 0) FROM penyertaan_acara p WHERE p.acara_id = a.id AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')) AS jumlah_orang,
                 EXISTS (
                     SELECT 1 FROM penyertaan_acara p2
-                    WHERE p2.acara_id = a.id AND p2.no_kp = ?
+                    WHERE p2.acara_id = a.id AND p2.no_kp = ? AND p2.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
                 ) AS sudah_daftar
             FROM acara a
-            WHERE a.status = 'AKTIF'
+            WHERE a.status = 'AKTIF' OR EXISTS (SELECT 1 FROM penyertaan_acara own WHERE own.acara_id = a.id AND own.no_kp = ? AND own.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH'))
             ORDER BY a.tarikh_acara ASC
-        `, [no_kp]);
+        `, [no_kp, no_kp, no_kp]);
 
         const data = acara.map(a => ({
             ...a,
+            pendaftaran_ditutup: a.status !== 'AKTIF' || !!((a.tarikh_tamat || a.tarikh_acara) && (a.tarikh_tamat || a.tarikh_acara) < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)) || !!(a.tarikh_tutup && a.tarikh_tutup < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)),
             jumlah_pendaftaran: Number(a.jumlah_pendaftaran),
             jumlah_orang: Number(a.jumlah_orang),
             jumlah_peserta: Number(a.jumlah_orang), // alias keserasian paparan lama
@@ -122,86 +116,8 @@ export const senaraiAcaraAktif = async (req, res) => {
 };
 
 // A2. Ahli daftar acara
-export const sertaiAcara = async (req, res) => {
-    const no_kp = req.user.no_kp;
-    const { acara_id, kategori, catatan, sukan_dipilih, bilangan_orang } = req.body;
-    const bilanganOrang = Math.max(1, parseInt(bilangan_orang) || 1);
-
-    try {
-        const [[userRow]] = await db.query(`SELECT jenis_potongan, jantina FROM users WHERE no_kp = ?`, [no_kp]);
-        const isPaid = await semakStatusBerbayar(no_kp, userRow.jenis_potongan);
-        if (!isPaid) return res.status(403).json({ success: false, message: "Sila jelaskan yuran tahunan." });
-
-        const jantinaPeserta = userRow.jantina || deriveJantina(no_kp);
-
-        const [[acara]] = await db.query(
-            `SELECT id, status, tarikh_tutup, benarkan_pelbagai_sukan, had_peserta, kategori_jantina,
-             (SELECT COALESCE(SUM(GREATEST(COALESCE(bilangan_orang, 1), 1)), 0) FROM penyertaan_acara WHERE acara_id = a.id) AS jumlah_orang
-             FROM acara a WHERE id = ?`, [acara_id]
-        );
-        if (!acara) return res.status(404).json({ success: false, message: "Acara tidak dijumpai." });
-        if (acara.status !== 'AKTIF') return res.status(400).json({ success: false, message: "Pendaftaran ditutup." });
-
-        if (acara.had_peserta !== null && Number(acara.jumlah_orang) + bilanganOrang > Number(acara.had_peserta)) {
-            const baki = Math.max(0, Number(acara.had_peserta) - Number(acara.jumlah_orang));
-            return res.status(400).json({ success: false, message: `Baki tempat hanya ${baki} orang.` });
-        }
-
-        // Semak jantina
-        if (acara.kategori_jantina !== 'Semua' && acara.kategori_jantina !== jantinaPeserta) {
-            return res.status(403).json({
-                success: false,
-                message: `Acara ini hanya untuk kategori ${acara.kategori_jantina} sahaja.`
-            });
-        }
-
-        if (sukan_dipilih && Array.isArray(sukan_dipilih) && sukan_dipilih.length > 1) {
-            if (acara.benarkan_pelbagai_sukan === 0) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Maaf, acara ini hanya membenarkan penyertaan untuk SATU sukan sahaja."
-                });
-            }
-        }
-
-        const [sedia] = await db.query(`SELECT id FROM penyertaan_acara WHERE acara_id = ? AND no_kp = ?`, [acara_id, no_kp]);
-        if (sedia.length > 0) return res.status(400).json({ success: false, message: "Anda sudah mendaftar." });
-
-        const sukanDipilihStr = sukan_dipilih ? JSON.stringify(sukan_dipilih) : null;
-        await db.query(
-            `INSERT INTO penyertaan_acara (acara_id, no_kp, kategori, catatan, sukan_dipilih, jantina, bilangan_orang) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [acara_id, no_kp, kategori || null, catatan || null, sukanDipilihStr, jantinaPeserta, bilanganOrang]
-        );
-
-        res.status(201).json({ success: true, message: "Pendaftaran acara berjaya direkodkan!" });
-    } catch (error) {
-        console.error("Ralat Sertai Acara:", error);
-        res.status(500).json({ success: false, message: "Gagal mendaftar acara." });
-    }
-};
-
-// A3. Ahli batal pendaftaran (sebelum acara)
-export const batalSertai = async (req, res) => {
-    const no_kp = req.user.no_kp;
-    const { acara_id } = req.params;
-
-    try {
-        const [hasil] = await db.query(
-            `DELETE FROM penyertaan_acara WHERE acara_id = ? AND no_kp = ?`,
-            [acara_id, no_kp]
-        );
-
-        if (hasil.affectedRows === 0) {
-            return res.status(404).json({ success: false, message: "Rekod pendaftaran tidak dijumpai." });
-        }
-
-        res.status(200).json({ success: true, message: "Pendaftaran acara anda telah dibatalkan." });
-    } catch (error) {
-        console.error("Ralat Batal Sertai:", error);
-        res.status(500).json({ success: false, message: "Gagal membatalkan pendaftaran." });
-    }
-};
-
+export const sertaiAcara = daftarPeserta;
+export const batalSertai = batalPendaftaran;
 
 // =====================================================================
 // BAHAGIAN B — ADMIN
@@ -216,8 +132,9 @@ export const ciptaAcara = async (req, res) => {
     } = req.body;
 
     let posterString = null;
-    if (req.files && req.files.length > 0) {
-        const posterArray = req.files.map(file => file.filename);
+    const posterFiles = (req.files || []).filter(file => file.fieldname === 'poster');
+    if (posterFiles.length > 0) {
+        const posterArray = posterFiles.map(file => file.filename);
         posterString = JSON.stringify(posterArray);
     }
 
@@ -230,34 +147,38 @@ export const ciptaAcara = async (req, res) => {
     const hadPesertaVal = had_peserta && Number(had_peserta) > 0 ? Number(had_peserta) : null;
 
     try {
+        await ensurePenyertaanSchema();
+        const config = normalizeAcaraConfig({ ...req.body, qr_bayaran: null }, req.files?.find(file => file.fieldname === 'qr_bayaran'));
         const kategoriJantina = ['Lelaki', 'Perempuan'].includes(kategori_jantina) ? kategori_jantina : 'Semua';
 
         const [result] = await db.query(`
             INSERT INTO acara
-            (nama_acara, jenis_acara, keterangan, lokasi, tarikh_acara, tarikh_tamat, tarikh_tutup, poster, emel_urusetia, no_tel_urusetia, status, senarai_sukan, benarkan_pelbagai_sukan, had_peserta, kategori_jantina, link_google_form)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AKTIF', ?, ?, ?, ?, ?)
+            (nama_acara, jenis_acara, keterangan, lokasi, tarikh_acara, tarikh_tamat, tarikh_tutup, poster, emel_urusetia, no_tel_urusetia, status, senarai_sukan, benarkan_pelbagai_sukan, had_peserta, kategori_jantina, link_google_form, ${Object.keys(config).join(', ')})
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AKTIF', ?, ?, ?, ?, ?, ${Object.keys(config).map(() => '?').join(', ')})
         `, [
-            nama_acara, jenis_acara || null, keterangan || null, lokasi || null,
+            nama_acara, jenisUntukKategori(config.kategori_acara), keterangan || null, lokasi || null,
             tarikh_acara || null, tarikh_tamat || null, tarikh_tutup || null, posterString,
             emel_urusetia || null, no_tel_urusetia || null,
-            senaraiSukanStr, benarkanPelbagai, hadPesertaVal, kategoriJantina, link_google_form || null
+            senaraiSukanStr, benarkanPelbagai, hadPesertaVal, kategoriJantina, link_google_form || null, ...Object.values(config)
         ]);
 
         res.status(201).json({ success: true, message: "Acara berjaya dicipta!", id_acara: result.insertId });
     } catch (error) {
         console.error("Ralat Cipta Acara:", error);
-        res.status(500).json({ success: false, message: "Ralat semasa mencipta acara." });
+        const failure = acaraSaveError(error);
+        res.status(failure.status).json({ success: false, code: failure.code, message: failure.message });
     }
 };
 
 // B2. Senarai SEMUA acara (untuk admin) + jumlah peserta
 export const senaraiSemuaAcara = async (req, res) => {
     try {
+        await ensurePenyertaanSchema();
         const [acara] = await db.query(`
             SELECT
                 a.*,
-                (SELECT COUNT(*) FROM penyertaan_acara p WHERE p.acara_id = a.id) AS jumlah_pendaftaran,
-                (SELECT COALESCE(SUM(GREATEST(COALESCE(p.bilangan_orang, 1), 1)), 0) FROM penyertaan_acara p WHERE p.acara_id = a.id) AS jumlah_orang
+                (SELECT COUNT(*) FROM penyertaan_acara p WHERE p.acara_id = a.id AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')) AS jumlah_pendaftaran,
+                (SELECT COALESCE(SUM(GREATEST(COALESCE(p.bilangan_orang, 1), 1)), 0) FROM penyertaan_acara p WHERE p.acara_id = a.id AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')) AS jumlah_orang
             FROM acara a
             ORDER BY a.created_at DESC
         `);
@@ -284,11 +205,16 @@ export const kemaskiniAcara = async (req, res) => {
     } = req.body;
 
     try {
-        const fields = [];
-        const values = [];
+        await ensurePenyertaanSchema();
+        const [[existing]] = await db.query('SELECT * FROM acara WHERE id = ?', [id]);
+        if (!existing) return res.status(404).json({ success: false, message: 'Acara tidak dijumpai.' });
+        const config = normalizeAcaraConfig({ ...existing, ...req.body, qr_bayaran: existing.qr_bayaran }, req.files?.find(file => file.fieldname === 'qr_bayaran'));
+        const fields = Object.keys(config).map(name => `${name} = ?`);
+        const values = Object.values(config);
+        const posterFiles = (req.files || []).filter(file => file.fieldname === 'poster');
 
         if (nama_acara !== undefined)      { fields.push('nama_acara = ?');      values.push(nama_acara); }
-        if (jenis_acara !== undefined)     { fields.push('jenis_acara = ?');     values.push(jenis_acara || null); }
+        if (jenis_acara !== undefined || req.body.kategori_acara !== undefined) { fields.push('jenis_acara = ?'); values.push(jenisUntukKategori(config.kategori_acara)); }
         if (keterangan !== undefined)      { fields.push('keterangan = ?');      values.push(keterangan || null); }
         if (lokasi !== undefined)          { fields.push('lokasi = ?');          values.push(lokasi || null); }
         if (tarikh_acara !== undefined)    { fields.push('tarikh_acara = ?');    values.push(tarikh_acara || null); }
@@ -319,9 +245,9 @@ export const kemaskiniAcara = async (req, res) => {
             values.push(link_google_form || null);
         }
 
-        if (req.files && req.files.length > 0) {
+        if (posterFiles.length > 0) {
             // Gambar baru dimuat naik — gantikan semua
-            const posterArray = req.files.map(f => f.filename);
+            const posterArray = posterFiles.map(f => f.filename);
             fields.push('poster = ?');
             values.push(JSON.stringify(posterArray));
         } else if (req.body.gambar_kekal !== undefined) {
@@ -342,7 +268,8 @@ export const kemaskiniAcara = async (req, res) => {
         res.status(200).json({ success: true, message: "Acara berjaya dikemas kini." });
     } catch (error) {
         console.error("Ralat Kemaskini Acara:", error);
-        res.status(500).json({ success: false, message: "Gagal mengemas kini acara." });
+        const failure = acaraSaveError(error);
+        res.status(failure.status).json({ success: false, code: failure.code, message: failure.message });
     }
 };
 
@@ -350,9 +277,11 @@ export const kemaskiniAcara = async (req, res) => {
 export const senaraiPesertaAcara = async (req, res) => {
     const { id } = req.params;
     try {
+        await ensurePenyertaanSchema();
         const [peserta] = await db.query(`
             SELECT
                 p.id, p.kategori, p.catatan, p.tarikh_daftar, p.sukan_dipilih,
+                p.peserta_json, p.kaedah_bayaran_snapshot, p.status_bayaran, p.jumlah_bayaran, p.resit_file, p.resit_mime, p.rujukan_bayaran, p.tarikh_bayaran, p.sebab_tolak,
                 GREATEST(COALESCE(p.bilangan_orang, 1), 1) AS bilangan_orang,
                 COALESCE(p.jantina, u.jantina) AS jantina,
                 u.no_kp, u.nama_pegawai, u.gred_penyandang_sspa AS gred_sspa,
@@ -366,7 +295,7 @@ export const senaraiPesertaAcara = async (req, res) => {
             FROM penyertaan_acara p
             JOIN users u ON p.no_kp = u.no_kp
             LEFT JOIN penempatan pt ON u.penempatan_id = pt.id
-            WHERE p.acara_id = ?
+            WHERE p.acara_id = ? AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
             ORDER BY p.tarikh_daftar ASC
         `, [id]);
 
@@ -381,16 +310,23 @@ export const senaraiPesertaAcara = async (req, res) => {
 // B4b. Padam satu peserta dari acara
 export const padamPesertaAcara = async (req, res) => {
     const { id } = req.params;
+    let conn;
     try {
-        const [hasil] = await db.query(`DELETE FROM penyertaan_acara WHERE id = ?`, [id]);
+        await ensurePenyertaanSchema();
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+        const [[p]] = await conn.query('SELECT kaedah_bayaran_snapshot FROM penyertaan_acara WHERE id = ? FOR UPDATE', [id]);
+        if (p && p.kaedah_bayaran_snapshot !== 'PERCUMA') return res.status(409).json({ success: false, message: 'Rekod acara berbayar perlu dikekalkan untuk semakan bayaran.' });
+        const [hasil] = await conn.query("UPDATE penyertaan_acara SET status_bayaran = 'BATAL' WHERE id = ?", [id]);
         if (hasil.affectedRows === 0) {
             return res.status(404).json({ success: false, message: 'Rekod peserta tidak dijumpai.' });
         }
+        await conn.commit();
         res.status(200).json({ success: true, message: 'Peserta berjaya dibuang dari acara.' });
     } catch (error) {
         console.error('Ralat Padam Peserta:', error);
         res.status(500).json({ success: false, message: 'Gagal memadam peserta.' });
-    }
+    } finally { if (conn) { await conn.rollback(); conn.release(); } }
 };
 
 // B4c. Kemaskini maklumat pergerakan peserta
@@ -444,13 +380,20 @@ export const kemaskiniBilanganOrang = async (req, res) => {
         return res.status(400).json({ success: false, message: 'Bilangan orang mestilah sekurang-kurangnya 1.' });
     }
 
+    let conn;
     try {
-        const [[rekod]] = await db.query(`
+        await ensurePenyertaanSchema();
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+        const [[managed]] = await conn.query('SELECT acara_id, peserta_json, kaedah_bayaran_snapshot FROM penyertaan_acara WHERE id = ?', [id]);
+        if (managed && (managed.peserta_json || managed.kaedah_bayaran_snapshot !== 'PERCUMA')) return res.status(409).json({ success: false, message: 'Bilangan peserta dikunci bersama maklumat peserta dan jumlah bayaran.' });
+        if (managed) await conn.query('SELECT id FROM acara WHERE id = ? FOR UPDATE', [managed.acara_id]);
+        const [[rekod]] = await conn.query(`
             SELECT p.id, p.acara_id, a.had_peserta,
                    COALESCE(SUM(CASE WHEN lain.id <> p.id THEN GREATEST(COALESCE(lain.bilangan_orang, 1), 1) ELSE 0 END), 0) AS jumlah_orang_lain
             FROM penyertaan_acara p
             JOIN acara a ON a.id = p.acara_id
-            LEFT JOIN penyertaan_acara lain ON lain.acara_id = p.acara_id
+            LEFT JOIN penyertaan_acara lain ON lain.acara_id = p.acara_id AND lain.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
             WHERE p.id = ?
             GROUP BY p.id, p.acara_id, a.had_peserta
         `, [id]);
@@ -461,33 +404,43 @@ export const kemaskiniBilanganOrang = async (req, res) => {
             return res.status(400).json({ success: false, message: `Bilangan maksimum untuk pendaftaran ini ialah ${baki} orang.` });
         }
 
-        await db.query('UPDATE penyertaan_acara SET bilangan_orang = ? WHERE id = ?', [bilanganOrang, id]);
+        await conn.query('UPDATE penyertaan_acara SET bilangan_orang = ? WHERE id = ?', [bilanganOrang, id]);
+        await conn.commit();
         return res.status(200).json({ success: true, message: 'Bilangan orang berjaya dikemaskini.' });
     } catch (error) {
         console.error('Ralat Kemaskini Bilangan Orang:', error);
         return res.status(500).json({ success: false, message: 'Gagal mengemaskini bilangan orang.' });
-    }
+    } finally { if (conn) { await conn.rollback(); conn.release(); } }
 };
 
 // B5. Padam acara (akan padam penyertaan juga melalui ON DELETE CASCADE)
 export const padamAcara = async (req, res) => {
     const { id } = req.params;
+    let conn;
     try {
-        const [hasil] = await db.query(`DELETE FROM acara WHERE id = ?`, [id]);
+        await ensurePenyertaanSchema();
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+        await conn.query('SELECT id FROM acara WHERE id = ? FOR UPDATE', [id]);
+        const [[paid]] = await conn.query("SELECT id FROM penyertaan_acara WHERE acara_id = ? AND kaedah_bayaran_snapshot <> 'PERCUMA' LIMIT 1 FOR UPDATE", [id]);
+        if (paid) return res.status(409).json({ success: false, message: 'Acara dengan rekod bayaran tidak boleh dipadam. Tukar status kepada TUTUP atau SELESAI.' });
+        const [hasil] = await conn.query(`DELETE FROM acara WHERE id = ?`, [id]);
         if (hasil.affectedRows === 0) {
             return res.status(404).json({ success: false, message: "Acara tidak dijumpai." });
         }
+        await conn.commit();
         res.status(200).json({ success: true, message: "Acara berjaya dipadam." });
     } catch (error) {
         console.error("Ralat Padam Acara:", error);
         res.status(500).json({ success: false, message: "Gagal memadam acara." });
-    }
+    } finally { if (conn) { await conn.rollback(); conn.release(); } }
 };
 
 // B6. Analisis penyertaan — ringkasan per-sukan + statistik saiz baju + kategori gred
 export const analisisAcara = async (req, res) => {
     const { id } = req.params;
     try {
+        await ensurePenyertaanSchema();
         const [[acara]] = await db.query(
             `SELECT id, nama_acara, jenis_acara, senarai_sukan, tarikh_acara FROM acara WHERE id = ?`, [id]
         );
@@ -496,7 +449,7 @@ export const analisisAcara = async (req, res) => {
         const [peserta] = await db.query(`
             SELECT
                 p.id AS penyertaan_id,
-                p.sukan_dipilih,
+                p.sukan_dipilih, p.peserta_json,
                 GREATEST(COALESCE(p.bilangan_orang, 1), 1) AS bilangan_orang,
                 p.no_jersi,
                 COALESCE(p.jantina, u.jantina) AS jantina,
@@ -506,7 +459,7 @@ export const analisisAcara = async (req, res) => {
             FROM penyertaan_acara p
             JOIN users u ON p.no_kp = u.no_kp
             LEFT JOIN penempatan pt ON u.penempatan_id = pt.id
-            WHERE p.acara_id = ?
+            WHERE p.acara_id = ? AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
             ORDER BY p.id ASC
         `, [id]);
 
@@ -565,10 +518,12 @@ export const analisisAcara = async (req, res) => {
 
         const saizCount = {};
         peserta.forEach(p => {
-            const s = (p.saiz_baju || 'TIADA').toUpperCase();
-            saizCount[s] = (saizCount[s] || 0) + 1;
+            let group = [];
+            try { group = typeof p.peserta_json === 'string' ? JSON.parse(p.peserta_json) : (p.peserta_json || []); } catch {}
+            const sizes = Array.isArray(group) && group.length ? group.map(person => person.saiz_baju) : [p.saiz_baju];
+            sizes.forEach(size => { const s = (size || 'TIADA').toUpperCase(); saizCount[s] = (saizCount[s] || 0) + 1; });
         });
-        const susunanSaiz = ['XS','S','M','L','XL','XXL','3XL','4XL','5XL'];
+        const susunanSaiz = ['2XS','XS','S','M','L','XL','XXL','2XL','3XL','4XL','5XL','6XL','2','4','6','8','10','12','14','16'];
         const statistikSaiz = susunanSaiz.map(s => ({ saiz: s, bilangan: saizCount[s] || 0 }));
         if (saizCount['TIADA']) statistikSaiz.push({ saiz: 'TIADA', bilangan: saizCount['TIADA'] });
 
@@ -624,86 +579,32 @@ export const kemaskiniJersi = async (req, res) => {
     }
 };
 
-// B8. Admin tambah peserta secara manual (walaupun belum bayar yuran)
-export const tambahPesertaAdmin = async (req, res) => {
-    const { acara_id, no_kp, kategori, sukan_dipilih, bilangan_orang } = req.body;
-    const bilanganOrang = Math.max(1, parseInt(bilangan_orang) || 1);
-    if (!acara_id || !no_kp) {
-        return res.status(400).json({ success: false, message: "acara_id dan no_kp wajib diisi." });
-    }
-
-    try {
-        // Semak acara wujud
-        const [[acara]] = await db.query(
-            `SELECT id, status, had_peserta,
-             (SELECT COALESCE(SUM(GREATEST(COALESCE(bilangan_orang, 1), 1)), 0) FROM penyertaan_acara WHERE acara_id = a.id) AS jumlah_orang
-             FROM acara a WHERE id = ?`, [acara_id]
-        );
-        if (!acara) return res.status(404).json({ success: false, message: "Acara tidak dijumpai." });
-        if (acara.had_peserta !== null && Number(acara.jumlah_orang) + bilanganOrang > Number(acara.had_peserta)) {
-            const baki = Math.max(0, Number(acara.had_peserta) - Number(acara.jumlah_orang));
-            return res.status(400).json({ success: false, message: `Baki tempat hanya ${baki} orang.` });
-        }
-
-        // Semak ahli wujud
-        const [[user]] = await db.query(`SELECT no_kp, nama_pegawai, jantina FROM users WHERE no_kp = ?`, [no_kp]);
-        if (!user) return res.status(404).json({ success: false, message: "Ahli tidak dijumpai dalam sistem." });
-
-        // Semak sudah daftar
-        const [sedia] = await db.query(`SELECT id FROM penyertaan_acara WHERE acara_id = ? AND no_kp = ?`, [acara_id, no_kp]);
-        if (sedia.length > 0) return res.status(400).json({ success: false, message: `${user.nama_pegawai} telah pun mendaftar acara ini.` });
-
-        const jantinaPeserta = user.jantina || deriveJantina(no_kp);
-        const sukanDipilihStr = sukan_dipilih && sukan_dipilih.length > 0 ? JSON.stringify(sukan_dipilih) : null;
-        await db.query(
-            `INSERT INTO penyertaan_acara (acara_id, no_kp, kategori, sukan_dipilih, jantina, bilangan_orang) VALUES (?, ?, ?, ?, ?, ?)`,
-            [acara_id, no_kp, kategori || null, sukanDipilihStr, jantinaPeserta, bilanganOrang]
-        );
-
-        res.status(201).json({ success: true, message: `${user.nama_pegawai} berjaya didaftarkan.` });
-    } catch (error) {
-        console.error("Ralat Tambah Peserta Admin:", error);
-        res.status(500).json({ success: false, message: "Gagal mendaftarkan peserta." });
-    }
-};
+// B8. Urusetia mendaftar ahli dan keluarga melalui aliran pendaftaran yang sama.
+export const tambahPesertaAdmin = daftarPesertaAdmin;
 
 // B9. Cari ahli untuk admin tambah peserta (carian nama / no_kp)
 export const cariAhliUntukAcara = async (req, res) => {
-    console.log("=== DEBUG: Start cariAhliUntukAcara ===");
-    console.log("Request Query:", req.query);
-
     const { q, acara_id } = req.query;
-    
-    if (!q || q.trim().length < 2) {
-        console.log("DEBUG: Carian ditolak (kurang dari 2 aksara atau kosong). q =", q);
-        return res.status(400).json({ success: false, message: "Sila masukkan sekurang-kurangnya 2 aksara untuk carian." });
-    }
-
+    if (typeof q !== 'string' || q.trim().length < 2 || q.length > 150) return res.status(400).json({ success:false, message:'Masukkan 2 hingga 150 aksara untuk carian ahli.' });
+    if (acara_id != null && (!/^\d+$/.test(String(acara_id)) || !Number.isSafeInteger(Number(acara_id)) || Number(acara_id) < 1)) return res.status(400).json({ success:false, message:'ID acara tidak sah.' });
     try {
+        await ensurePenyertaanSchema();
         const kata = `%${q.trim()}%`;
-        
-        console.log("DEBUG: Kata Carian (kata) =", kata);
-        console.log("DEBUG: ID Acara (acara_id) =", acara_id || "Tiada acara_id diberikan");
-
-        // Syarat u.role = 'Ahli' telah dibuang dari query di bawah
         const [ahli] = await db.query(`
-            SELECT u.no_kp, u.nama_pegawai, u.no_ahli, u.gred_penyandang_sspa AS gred,
-                   pt.nama_penempatan AS penempatan,
-                   ${isPaidSQL} AS is_paid,
-                   ${acara_id ? 'EXISTS (SELECT 1 FROM penyertaan_acara pa WHERE pa.acara_id = ? AND pa.no_kp = u.no_kp)' : '0'} AS sudah_daftar
-            FROM users u
-            LEFT JOIN penempatan pt ON u.penempatan_id = pt.id
+            SELECT u.no_kp, u.nama_pegawai, u.no_ahli, u.saiz_baju, u.gred_penyandang_sspa AS gred,
+                pt.nama_penempatan AS penempatan, ${isPaidSQL} AS is_paid,
+                ${acara_id ? 'pa.id' : 'NULL'} AS pendaftaran_id,
+                ${acara_id ? '(pa.id IS NOT NULL)' : '0'} AS sudah_daftar
+            FROM users u LEFT JOIN penempatan pt ON u.penempatan_id = pt.id
+            ${acara_id ? `LEFT JOIN penyertaan_acara pa ON pa.no_kp = u.no_kp AND pa.acara_id = ?
+                AND pa.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
+                AND NOT (pa.kaedah_bayaran_snapshot = 'QR_MANUAL' AND pa.status_bayaran IN ('MENUNGGU_BAYARAN','DITOLAK') AND pa.tamat_bayaran < UTC_TIMESTAMP())` : ''}
             WHERE (u.nama_pegawai LIKE ? OR u.no_kp LIKE ? OR u.no_ahli LIKE ?)
-            ORDER BY u.nama_pegawai ASC
-            LIMIT 20
-        `, acara_id ? [acara_id, kata, kata, kata] : [kata, kata, kata]);
-
-        console.log(`DEBUG: Carian Berjaya! Jumlah data dijumpai: ${ahli.length}`);
-        
-        res.status(200).json({ success: true, data: ahli });
-    } catch (error) {
-        console.error("=== DEBUG: RALAT Cari Ahli ===");
-        console.error(error);
-        res.status(500).json({ success: false, message: "Ralat carian ahli." });
+            ORDER BY u.nama_pegawai ASC LIMIT 20
+        `, acara_id ? [Number(acara_id),kata,kata,kata] : [kata,kata,kata]);
+        res.json({ success:true, data:ahli });
+    } catch(error) {
+        console.error('Ralat Cari Ahli Acara:',error.message);
+        res.status(500).json({ success:false, message:'Ralat carian ahli.' });
     }
 };
