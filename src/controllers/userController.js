@@ -1,6 +1,6 @@
 import db from '../config/db.js';
 import bcrypt from 'bcryptjs';
-import { semakStatusBerbayar } from '../utils/keahlianHelper.js';
+import { bulanFPXSQL, manualYuranSQL, statusYuranSQL } from '../utils/yuranStatus.js';
 import sendEmail from '../utils/sendEmail.js';
 import { KELAB, footerEmelHTML } from '../config/kelab.js';
 
@@ -24,6 +24,9 @@ export const getMyProfile = async (req, res) => {
                 u.jenis_potongan AS pilihan_potongan,
                 u.kod_majikan,
                 u.yuran_kelab_bulanan,
+                ${statusYuranSQL()} AS is_paid,
+                CASE WHEN u.jenis_potongan = 'Potongan Biro angkasa' OR u.is_paid_override = 1
+                    OR ${manualYuranSQL()} THEN 12 ELSE ${bulanFPXSQL()} END AS bulan_yuran_dibayar,
                 u.no_akaun_bank AS no_acc_bank, 
                 u.nama_bank AS bank_ahli,
                 u.nama_waris, 
@@ -51,7 +54,7 @@ export const getMyProfile = async (req, res) => {
         // Tentukan status berbayar melalui helper bersama:
         //  - Potongan Biro angkasa -> sentiasa berbayar
         //  - Bayar secara manual    -> semak sejarah_bayaran tahun semasa
-        const isPaid = await semakStatusBerbayar(no_kp, profil.pilihan_potongan);
+        const isPaid = Number(profil.is_paid) === 1;
 
         profil.is_paid = isPaid;
         profil.yuran_tertunggak = !isPaid;

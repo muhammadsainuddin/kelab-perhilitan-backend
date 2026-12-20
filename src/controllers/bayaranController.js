@@ -1,3 +1,4 @@
+import { bulanFPXSQL, manualYuranSQL, tahunYuranSemasa } from '../utils/yuranStatus.js';
 import db from '../config/db.js';
 import { janaBilFPX, semakTransaksiBil } from '../utils/toyyibpay.js';
 import { prosesYuranBerjaya } from '../utils/paymentSync.js';
@@ -10,7 +11,10 @@ export const ciptaBil = async (req, res) => {
     const no_kp = req.user.no_kp;
     const user_id = req.user.id;
 
-    let { keterangan, amaun, jenis_bayaran } = req.body; 
+    const { jenis_bayaran, tempoh_bulan = 12 } = req.body;
+    if (jenis_bayaran !== 'YURAN' || ![3, 6, 9, 12].includes(tempoh_bulan)) {
+        return res.status(400).json({ success: false, message: 'Pilih tempoh yuran 3, 6, 9 atau 12 bulan.' });
+    }
 
     try {
         if (!(await toyyibPayAktif())) return responsToyyibPayDitutup(res);
@@ -36,30 +40,34 @@ export const ciptaBil = async (req, res) => {
             await db.query('UPDATE sejarah_bayaran SET status = "GAGAL" WHERE no_kp = ? AND status = "PENDING"', [no_kp]);
         }
 
-        const [users] = await db.query(`SELECT nama_pegawai, emel, phone, gred_penyandang_sspa, yuran_kelab_bulanan FROM users WHERE no_kp = ?`, [no_kp]);
+        const [users] = await db.query(`SELECT nama_pegawai, emel, phone, gred_penyandang_sspa, yuran_kelab_bulanan,
+            jenis_potongan, is_paid_override, ${manualYuranSQL()} AS manual_paid, ${bulanFPXSQL()} AS bulan_dibayar
+            FROM users u WHERE u.no_kp = ?`, [no_kp]);
         if (users.length === 0) return res.status(404).json({ success: false, message: "Data kakitangan tidak dijumpai." });
         const user = users[0];
 
-        let finalAmaun = parseFloat(amaun);
-
-        if (jenis_bayaran === 'YURAN') {
-            let yuranBulanan = parseFloat(user.yuran_kelab_bulanan || 0);
-            if (yuranBulanan <= 0) {
-                const gred = (user.gred_penyandang_sspa || '').toUpperCase();
-                if (gred.includes('JUSA') || gred.includes('VU') || gred.includes('VK') || gred.includes('UTAMA')) yuranBulanan = 15.00;
-                else {
-                    const match = gred.match(/\d+/);
-                    if (match) {
-                        const num = parseInt(match[0], 10);
-                        yuranBulanan = (num >= 9 && num <= 14) ? 10.00 : 5.00;
-                    } else yuranBulanan = 5.00;
-                }
-            }
-            finalAmaun = yuranBulanan * 12; 
-            keterangan = `Yuran Tahunan Kelab Sesi ${new Date().getFullYear()}`;
+        const dibayar = Number(user.bulan_dibayar);
+        if (user.jenis_potongan === 'Potongan Biro angkasa' || Number(user.is_paid_override) === 1 ||
+            Number(user.manual_paid) || dibayar + tempoh_bulan > 12) {
+            return res.status(400).json({ success: false, message: 'Tempoh melebihi baki yuran sesi ini. Sila muat semula halaman.' });
         }
 
-        if (finalAmaun <= 0) return res.status(400).json({ success: false, message: "Ralat: Jumlah bayaran tidak sah (RM0.00)." });
+        let yuranBulanan = parseFloat(user.yuran_kelab_bulanan || 0);
+        if (yuranBulanan <= 0) {
+            const gred = (user.gred_penyandang_sspa || '').toUpperCase();
+            if (gred.includes('JUSA') || gred.includes('VU') || gred.includes('VK') || gred.includes('UTAMA')) yuranBulanan = 15.00;
+            else {
+                const match = gred.match(/\d+/);
+                if (match) {
+                    const num = parseInt(match[0], 10);
+                    yuranBulanan = (num >= 9 && num <= 14) ? 10.00 : 5.00;
+                } else yuranBulanan = 5.00;
+            }
+        }
+        const finalAmaun = Math.round(yuranBulanan * 100) * tempoh_bulan / 100;
+        const keterangan = `Yuran Kelab ${tempoh_bulan} bulan (${dibayar + 1}-${dibayar + tempoh_bulan}) sesi ${tahunYuranSemasa()}`;
+
+        if (!Number.isFinite(finalAmaun) || finalAmaun <= 0) return res.status(400).json({ success: false, message: "Ralat: Jumlah bayaran tidak sah (RM0.00)." });
 
         const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
         const backendUrl  = process.env.BACKEND_URL  || 'http://localhost:5002';
@@ -76,8 +84,8 @@ export const ciptaBil = async (req, res) => {
 
         // Rekod ke DB
         await db.query(
-            'INSERT INTO sejarah_bayaran (no_kp, user_id, billCode, amaun, status, keterangan, tarikh_cipta) VALUES (?, ?, ?, ?, ?, ?, NOW())',
-            [no_kp, user_id, fpxData.billCode, finalAmaun, 'PENDING', keterangan]
+            'INSERT INTO sejarah_bayaran (no_kp, user_id, billCode, amaun, status, keterangan, tempoh_bulan, tarikh_cipta) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())',
+            [no_kp, user_id, fpxData.billCode, finalAmaun, 'PENDING', keterangan, tempoh_bulan]
         );
 
         res.status(200).json({ success: true, bill_url: fpxData.billUrl });
@@ -121,7 +129,7 @@ export const getSejarahYuran = async (req, res) => {
         // Nota: penyegerakan status PENDING kini dibuat secara berkala oleh utils/paymentSync.js
         // (lihat setInterval di server.js) supaya GET ini sentiasa pantas dan tidak menunggu API luar.
         const [rows] = await db.query(`
-            SELECT billCode, amaun, status, keterangan,
+            SELECT billCode, amaun, status, keterangan, tempoh_bulan,
                 DATE_FORMAT(tarikh_cipta, '%d-%m-%Y %h:%i %p') AS tarikh,
                 tarikh_cipta
             FROM sejarah_bayaran WHERE no_kp = ? ORDER BY tarikh_cipta DESC

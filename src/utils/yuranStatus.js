@@ -10,13 +10,15 @@ export const manualYuranSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL) => `EXISTS 
       AND yuran_manual.amaun > 0 AND YEAR(yuran_manual.tarikh_transaksi) = ${tahun}
 )`;
 
-export const statusYuranSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL) => `CASE
+export const bulanFPXSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL) => `(
+    SELECT COALESCE(SUM(sb.tempoh_bulan), 0) FROM sejarah_bayaran sb
+    WHERE sb.no_kp = ${alias}.no_kp AND sb.status = 'BERJAYA' AND YEAR(sb.tarikh_cipta) = ${tahun}
+)`;
+
+export const statusYuranSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL, bulan = 'MONTH(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR))') => `CASE
     WHEN ${alias}.is_paid_override IS NOT NULL THEN ${alias}.is_paid_override
     WHEN ${alias}.jenis_potongan = 'Potongan Biro angkasa' THEN 1
-    WHEN EXISTS (
-        SELECT 1 FROM sejarah_bayaran sb
-        WHERE sb.no_kp = ${alias}.no_kp AND sb.status = 'BERJAYA' AND YEAR(sb.tarikh_cipta) >= ${tahun}
-    ) OR ${manualYuranSQL(alias, tahun)} THEN 1
+    WHEN ${bulanFPXSQL(alias, tahun)} >= ${bulan} OR ${manualYuranSQL(alias, tahun)} THEN 1
     ELSE 0 END`;
 
 export async function validateYuranPendapatan(db, { jenis, kategori, no_kp_pihak, tarikh }) {

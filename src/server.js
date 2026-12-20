@@ -155,6 +155,15 @@ app.use('/api/sokongan', sokonganRoutes);
 app.use(errorLogger);
 
 const PORT = process.env.PORT || 5002;
+// Bil lama meliputi satu sesi penuh. Pastikan kolum tersedia sebelum semakan status ahli.
+const [kolumTempoh] = await db.query("SHOW COLUMNS FROM sejarah_bayaran LIKE 'tempoh_bulan'");
+if (!kolumTempoh.length) {
+    try {
+        await db.query('ALTER TABLE sejarah_bayaran ADD COLUMN tempoh_bulan TINYINT UNSIGNED NOT NULL DEFAULT 12');
+    } catch (error) {
+        if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+}
 app.listen(PORT, async () => {
     console.log(`Kelab PERHILITAN sedang berjalan di port ${PORT}`);
     await runMigrations();
