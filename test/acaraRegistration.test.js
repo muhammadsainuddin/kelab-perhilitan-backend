@@ -158,6 +158,23 @@ test('penyertaan percuma tidak mewujudkan lejar dan boleh dibatalkan; FPX tidak 
     await assert.rejects(fpx.service.cancel(1, '1231'), { status: 409 });
 });
 const urusetia = { no_kp: 'admin-1', role: 'Admin' };
+test('Hari Keluarga memerlukan saiz sah bagi semua orang termasuk jika tetapan lama dimatikan', async () => {
+    const family = { kategori_acara:'HARI_KELUARGA', perlu_saiz_baju:0, kaedah_bayaran:'PERCUMA' };
+    const payload = { ...body(), no_kp:'1231' };
+    payload.peserta[1].hubungan = 'Anak';
+    for (const saiz of ['', '8', 'Kids 34', '6XL', '2XS', 'XXL']) {
+        payload.peserta[1].saiz_baju = saiz;
+        await assert.rejects(harness(family).service.register('1231', payload), /Saiz tshirt/);
+        await assert.rejects(harness(family).service.registerAdmin(urusetia, payload), /Saiz tshirt/);
+    }
+    payload.peserta[1].saiz_baju = 'Kids 28';
+    const r = await harness(family).service.registerAdmin(urusetia, payload);
+    assert.deepEqual(r.peserta.map(p => p.saiz_baju), ['L','Kids 28']);
+    for (const saiz_baju of ['XS','S','M','L','XL','2XL','3XL','4XL','5XL','Kids 24','Kids 26','Kids 28','Kids 30','Kids 32']) {
+        const res = await harness(family).service.register('1231', {acara_id:1,peserta:[{saiz_baju}]});
+        assert.equal(res.peserta[0].saiz_baju,saiz_baju);
+    }
+});
 test('urusetia boleh daftar selepas tarikh tutup dengan keluarga bernama, caj sebenar dan jejak pendaftaran', async () => {
     const {service,state} = harness({status:'TUTUP',tarikh_tutup:'2020-01-01',tarikh_akhir_resit:'2020-01-01',wajib_yuran_tahunan:1},{paid:false});
     const result = await service.registerAdmin(urusetia,{...body(2),no_kp:'1231',jumlah_bayaran:'0.01',status_bayaran:'DISAHKAN'});

@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { ensureAcaraColumns } from './acaraMigration.js';
+import { saizBajuAcara } from './acaraConfig.js';
+export { saizBajuAcara };
 
 export const STATUS_AKTIF_SQL = "status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')";
-export const saizBajuAcara = ['2XS','XS','S','M','L','XL','XXL','2XL','3XL','4XL','5XL','6XL','2','4','6','8','10','12','14','16'];
+// Klien lama masih boleh mendaftar untuk acara selain Hari Keluarga.
+const saizLama = ['2XS','XXL','6XL','2','4','6','8','10','12','14','16'];
 export const ralatAcara = (message, status = 400) => Object.assign(new Error(message), { status });
 export const hariMalaysia = (now = new Date()) => new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
 export const parseArrayAcara = value => {
@@ -19,8 +22,9 @@ export function validatePendaftaran(acara, body, user) {
         const p = index === 0 ? { ...participant, nama: user.nama_pegawai, hubungan: 'Ahli' } : participant;
         if (!p || typeof p.nama !== 'string' || !p.nama.trim() || p.nama.trim().length > 150) throw ralatAcara('Nama setiap peserta wajib diisi (maksimum 150 aksara).');
         if (!['Ahli','Pasangan','Anak','Tetamu'].includes(p.hubungan)) throw ralatAcara('Pilih hubungan setiap peserta.');
-        if (p.saiz_baju && !saizBajuAcara.includes(p.saiz_baju)) throw ralatAcara('Saiz tshirt tidak sah.');
-        if (Number(acara.perlu_saiz_baju) && !p.saiz_baju) throw ralatAcara('Saiz tshirt wajib diisi untuk setiap peserta.');
+        const keluarga = acara.kategori_acara === 'HARI_KELUARGA';
+        if (p.saiz_baju && !saizBajuAcara.includes(p.saiz_baju) && (keluarga || !saizLama.includes(p.saiz_baju))) throw ralatAcara('Saiz tshirt tidak sah. Pilih saiz daripada senarai.');
+        if ((keluarga || Number(acara.perlu_saiz_baju)) && !p.saiz_baju) throw ralatAcara('Saiz tshirt wajib diisi untuk setiap peserta.');
         if (p.umur != null && p.umur !== '' && (!['number','string'].includes(typeof p.umur) || (typeof p.umur === 'string' && !p.umur.trim()) || !Number.isInteger(Number(p.umur)) || Number(p.umur) < 0 || Number(p.umur) > 120)) throw ralatAcara('Umur peserta mesti antara 0 hingga 120 tahun.');
         return { id: randomUUID(), nama: p.nama.trim(), hubungan: p.hubungan, saiz_baju: p.saiz_baju || null, umur: p.umur == null || p.umur === '' ? null : Number(p.umur) };
     });

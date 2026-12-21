@@ -12,6 +12,7 @@ import authRoutes from './routes/authRoutes.js';
 import memberRoutes from './routes/memberRoutes.js';
 import pertandinganRoutes from './routes/pertandinganRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import { mulaHebahan } from './routes/hebahanRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import bayaranRoutes from './routes/bayaranRoutes.js';
 import bantuanRoutes from './routes/bantuanRoutes.js';
@@ -167,6 +168,7 @@ if (!kolumTempoh.length) {
 app.listen(PORT, async () => {
     console.log(`Kelab PERHILITAN sedang berjalan di port ${PORT}`);
     await runMigrations();
+    mulaHebahan();
 });
 
 // Penyegerakan berkala status bil PENDING (yuran + kedai) dengan ToyyibPay.

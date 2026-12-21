@@ -11,4 +11,8 @@ export const simpanPermainan = acaraHandler(async (req, res) => res.json({ succe
 export const padamPermainan = acaraHandler(async (req, res) => { await permainan.remove(id(req.params.acaraId), id(req.params.id)); res.json({ success: true }); });
 export const sertaiPermainan = acaraHandler(async (req, res) => { await permainan.enroll(id(req.params.acaraId), id(req.params.id), req.user.no_kp, req.body || {}, admin(req)); res.json({ success: true }); });
 export const umurPesertaPermainan = acaraHandler(async (req, res) => { await permainan.ages(id(req.params.acaraId), req.user.no_kp, req.body || {}, admin(req)); res.json({ success: true }); });
+export const saizPesertaAcara = acaraHandler(async (req, res) => {
+    await permainan.updateSize(id(req.params.acaraId), id(req.params.pendaftaranId), req.body || {});
+    res.json({ success: true });
+});
 export const keputusanPermainan = acaraHandler(async (req, res) => { await permainan.result(id(req.params.acaraId), id(req.params.id), req.body || {}); res.json({ success: true }); });

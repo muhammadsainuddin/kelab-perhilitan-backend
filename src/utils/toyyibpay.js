@@ -1,7 +1,7 @@
 // src/utils/toyyibpay.js
 import axios from 'axios';
 import dotenv from 'dotenv';
-import { KELAB, footerEmelHTML } from '../config/kelab.js';
+import { renderEmail } from './emailTemplate.js';
 
 dotenv.config();
 
@@ -36,26 +36,14 @@ export const janaBilFPX = async ({
     // ── Resit E-mel Tersuai (Hanya untuk Yuran) ──
     let contentEmail = "";
     if (jenis === 'YURAN') {
-        contentEmail = `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden;">
-                <div style="background-color: #08151D; color: #87BCB5; padding: 24px; text-align: center;">
-                    <h2 style="margin: 0; font-size: 18px; text-transform: uppercase;">Resit Rasmi Pembayaran</h2>
-                    <p style="margin: 6px 0 0; font-size: 11px; color: #D0D7D7; line-height: 1.4;">${KELAB.nama}</p>
-                    <p style="margin: 3px 0 0; font-size: 10px; color: #9fb3b3;">No. Pendaftaran: ${KELAB.noPertubuhan}</p>
-                </div>
-                <div style="padding: 24px; color: #333333; line-height: 1.5; font-size: 13px;">
-                    <p>Salam Sejahtera <b>${user.nama_pegawai}</b>,</p>
-                    <p>Transaksi anda telah berjaya diproses secara selamat menerusi gerbang FPX ToyyibPay.</p>
-                    <div style="background-color: #f8f9fa; border: 1px solid #eaeded; border-radius: 8px; padding: 16px; margin: 20px 0;">
-                        <table style="width: 100%; font-size: 12px; border-collapse: collapse;">
-                            <tr><td style="padding: 4px 0; color: #7f8c8d; font-weight: bold;">BUTIRAN BIL:</td><td style="padding: 4px 0; font-weight: bold; text-align: right;">${keterangan}</td></tr>
-                            <tr><td style="padding: 4px 0; color: #7f8c8d; font-weight: bold;">JUMLAH:</td><td style="padding: 4px 0; font-weight: bold; text-align: right; color: #08151D; font-size: 14px;">RM ${parseFloat(amaun).toFixed(2)}</td></tr>
-                        </table>
-                    </div>
-                </div>
-                ${footerEmelHTML()}
-            </div>
-        `;
+        contentEmail = renderEmail({
+            fragment: true,
+            title: 'Resit rasmi pembayaran',
+            greeting: `Salam sejahtera ${user.nama_pegawai || 'Ahli Kelab'},`,
+            intro: 'Bayaran yuran anda melalui FPX ToyyibPay berjaya.',
+            amount: parseFloat(amaun).toFixed(2),
+            details: [['Butiran bil', keterangan], ['No. rujukan', referenceNo]],
+        });
     }
 
     // Tarikh luput bil — 15 minit dari sekarang dalam zon waktu Malaysia (UTC+8)

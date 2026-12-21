@@ -1,5 +1,7 @@
 import { ensureAcaraColumns } from './acaraMigration.js';
 
+export const saizBajuAcara = ['XS','S','M','L','XL','2XL','3XL','4XL','5XL','Kids 24','Kids 26','Kids 28','Kids 30','Kids 32'];
+
 // Tetapan acara digunakan oleh borang admin; jumlah wang disimpan dengan dua perpuluhan.
 export const acaraColumns = {
     link_google_form: 'VARCHAR(500) NULL',
@@ -73,7 +75,7 @@ export function normalizeAcaraConfig(data, qrFile) {
         nama_urusetia: text(data.nama_urusetia, 150, 'Nama urusetia'),
         senarai_aktiviti: JSON.stringify([...new Set(aktiviti.map(item => item.trim()))]),
         pakej_peserta: text(data.pakej_peserta, 5000, 'Pakej peserta'),
-        perlu_saiz_baju: bool(data.perlu_saiz_baju, 0),
+        perlu_saiz_baju: kategori === 'HARI_KELUARGA' ? 1 : bool(data.perlu_saiz_baju, 0),
         wajib_yuran_tahunan: bool(data.wajib_yuran_tahunan, 1),
         kaedah_bayaran: kaedah,
         harga_seorang: '0.00', qr_bayaran: null, nama_penerima: null, arahan_bayaran: null,

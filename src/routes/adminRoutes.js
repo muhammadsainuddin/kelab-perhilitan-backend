@@ -1,4 +1,5 @@
 import express from 'express';
+import hebahanRoutes from './hebahanRoutes.js';
 import {
     senaraiKebajikan,
     kemaskiniStatusKebajikan,
@@ -60,6 +61,7 @@ const router = express.Router();
 
 // Wajib log masuk DAN mempunyai peranan pentadbiran
 router.use(verifyToken, requireRole(['Admin', 'Super Admin', 'Bendahari']));
+router.use('/hebahan', hebahanRoutes);
 
 // ------------------------------------------
 // PROFIL & KESELAMATAN ADMIN

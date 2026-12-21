@@ -13,10 +13,13 @@ export const messages = {
         
         // Kandungan E-mel
         emailSubject: "Kelab PERHILITAN — Tetapan Semula Kata Laluan",
-        emailBody1: "Anda menerima e-mel ini kerana permohonan untuk menetapkan semula kata laluan akaun anda telah dibuat.",
-        emailBody2: "Klik butang di bawah untuk mencipta kata laluan baru. Pautan ini hanya sah selama <strong>10 minit</strong> dan boleh digunakan sekali sahaja.",
-        emailBtn: "Tetapkan Semula Kata Laluan",
-        emailIgnore: "Jika anda tidak membuat permohonan ini, sila abaikan e-mel ini. Kata laluan anda tidak akan berubah."
+        emailTitle: "Tetapkan semula kata laluan",
+        emailBody1: "Kami menerima permintaan untuk menetapkan semula kata laluan akaun anda.",
+        emailBody2: "Gunakan pautan ini sekali sahaja dalam masa 10 minit untuk mencipta kata laluan baharu.",
+        emailBtn: "Tetapkan kata laluan baharu",
+        emailFallback: "Jika butang tidak berfungsi, salin pautan ini ke pelayar anda.",
+        emailNotice: "Keselamatan akaun",
+        emailIgnore: "Jika anda tidak membuat permintaan ini, abaikan e-mel ini. Kata laluan anda tidak akan berubah."
     },
     en: {
         emailExists: "This email is already registered.",
@@ -32,10 +35,13 @@ export const messages = {
         
         // Email Content
         emailSubject: "Kelab PERHILITAN — Password Reset Request",
-        emailBody1: "You are receiving this email because a password reset was requested for your account.",
-        emailBody2: "Click the button below to create a new password. This link is valid for <strong>10 minutes</strong> and can only be used once.",
-        emailBtn: "Reset My Password",
-        emailIgnore: "If you did not request this, please ignore this email. Your password will remain unchanged."
+        emailTitle: "Reset your password",
+        emailBody1: "We received a request to reset your account password.",
+        emailBody2: "Use this link to create a new password. It expires in 10 minutes and can only be used once.",
+        emailBtn: "Set a new password",
+        emailFallback: "If the button doesn’t work, copy this link into your browser.",
+        emailNotice: "Account security",
+        emailIgnore: "If you didn’t request this, ignore this email. Your password will stay the same."
     }
 };
 

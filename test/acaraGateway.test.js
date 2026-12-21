@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { renderEmail } from '../src/utils/emailTemplate.js';
 
 async function gateway(env = {}) {
     const calls = [];
@@ -12,7 +13,7 @@ async function gateway(env = {}) {
             return { data: url.endsWith('createBill') ? [{ BillCode: 'sandbox123' }] : url.endsWith('inactiveBill') ? { status: 'success' } : [{ billpaymentStatus: '1', billpaymentAmount: '60.00', billExternalReferenceNo: 'ACARA-123' }] };
         } }); }, { context }),
         dotenv: new vm.SyntheticModule(['default'], function () { this.setExport('default', { config() {} }); }, { context }),
-        '../config/kelab.js': new vm.SyntheticModule(['KELAB','footerEmelHTML'], function () { this.setExport('KELAB', {}); this.setExport('footerEmelHTML', () => ''); }, { context }),
+        './emailTemplate.js': new vm.SyntheticModule(['renderEmail'], function () { this.setExport('renderEmail', renderEmail); }, { context }),
     };
     const module = new vm.SourceTextModule(await readFile(new URL('../src/utils/toyyibpay.js', import.meta.url), 'utf8'), { context });
     await module.link(name => modules[name]); await module.evaluate();
@@ -24,12 +25,28 @@ test('bil acara FPX menggunakan kategori acara, jumlah sen dan caj pemilik', asy
     assert.equal(bill.billUrl, 'https://dev.toyyibpay.com/sandbox123');
     assert.equal(calls[0].body.get('categoryCode'), 'acara');
     assert.equal(calls[0].body.get('billAmount'), '6000');
+    assert.equal(calls[0].body.has('billContentEmail'), false);
     assert.equal(calls[0].body.get('billPaymentChannel'), '0');
     assert.equal(calls[0].body.get('billChargeToCustomer'), '');
     assert.equal(calls[0].body.get('billExternalReferenceNo'), 'ACARA-123');
     assert.match(calls[0].body.get('billReturnUrl'), /#\/dashboard\/aktiviti\?pendaftaran=1/);
     assert.match(calls[0].body.get('billDescription'), /^[a-zA-Z0-9 _]+$/);
     assert.equal(calls[0].options.timeout, 15000);
+});
+test('resit yuran FPX menggunakan templat ringkas tanpa lampiran atau dokumen bersarang', async () => {
+    const { api, calls } = await gateway({ CATEGORY_CODE_YURAN: 'yuran' });
+    await api.janaBilFPX({
+        jenis: 'YURAN', amaun: 30, keterangan: 'Yuran 3 bulan', referenceNo: 'YURAN-001',
+        user: { nama_pegawai: 'A & B', emel: 'ahli@example.com' },
+        returnUrl: 'https://frontend.example', callbackUrl: 'https://backend.example',
+    });
+    const html = calls[0].body.get('billContentEmail');
+    assert.match(html, /Resit rasmi pembayaran/);
+    assert.match(html, /Yuran 3 bulan/);
+    assert.match(html, /YURAN-001/);
+    assert.match(html, /RM 30\.00/);
+    assert.match(html, /A &amp; B/);
+    assert.doesNotMatch(html, /cid:|<html|<body/);
 });
 test('semakan transaksi acara menghantar secret key pemilik; bil boleh ditutup sebelum dijana semula', async () => {
     const { api, calls } = await gateway();

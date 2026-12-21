@@ -33,6 +33,22 @@ function harness() {
 }
 const permainan = overrides => ({ nama: 'Lari guni', jenis: 'INDIVIDU', umur_min: 18, umur_max: 65, kuota: 10, ...overrides });
 
+test('semakan saiz hanya mengubah peserta acara yang dipilih dan menolak data lapuk', async () => {
+    const { service, sqlite } = harness();
+    const data = { peserta_id:'A-anak', saiz_asal:null, saiz_baju:'Kids 24' };
+    await assert.rejects(service.updateSize(2,1,data), /tidak dijumpai/);
+    await assert.rejects(service.updateSize(1,2,data), /tidak dijumpai/);
+    await assert.rejects(service.updateSize(1,1,{...data,saiz_baju:'22'}), /saiz baju/);
+    await service.updateSize(1,1,data);
+    await assert.rejects(service.updateSize(1,1,data), /berubah/);
+    const roster = (await service.list(1,'A')).pendaftaran[0].peserta;
+    assert.equal(roster[0].saiz_baju,undefined);
+    assert.equal(roster[1].saiz_baju,'Kids 24');
+    assert.equal(roster[1].umur,8);
+    sqlite.exec("UPDATE penyertaan_acara SET status_bayaran = 'BATAL' WHERE id=1");
+    await assert.rejects(service.updateSize(1,1,data), /tidak dijumpai/);
+});
+
 test('konfigurasi menolak tarikh palsu, umur terbalik, kuota dan saiz tidak sah', () => {
     for (const value of [{ umur_min: 50, umur_max: 8 },{ kuota: 0 },{ kuota: true },{ jenis: 'PASUKAN', saiz_pasukan: 1 },{ masa: '2027-02-30T09:00' }]) assert.throws(() => normalizePermainan(permainan(value)), { status: 400 });
     assert.equal(normalizePermainan(permainan({ masa:'2027-01-22T09:00' })).masa, '2027-01-22T09:00');

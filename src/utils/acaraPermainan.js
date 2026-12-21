@@ -1,4 +1,4 @@
-import { parseArrayAcara, ralatAcara, hariMalaysia } from './acaraPenyertaan.js';
+import { parseArrayAcara, ralatAcara, hariMalaysia, saizBajuAcara } from './acaraPenyertaan.js';
 
 const integer = (value, label, min, max) => {
     if ((typeof value === 'string' && !value.trim()) || value == null || !['number','string'].includes(typeof value) || !Number.isInteger(Number(value)) || Number(value) < min || Number(value) > max) throw ralatAcara(`${label} mesti antara ${min} hingga ${max}.`);
@@ -122,6 +122,19 @@ export function createPermainanService({ db, ready }) {
         await conn.query('DELETE FROM acara_aktiviti_peserta WHERE aktiviti_id = ? AND penyertaan_id = ?', [activityId, p.id]);
         for (const person of selected) await conn.query('INSERT INTO acara_aktiviti_peserta (aktiviti_id, penyertaan_id, peserta_id, pasukan) VALUES (?,?,?,?)', [activityId, p.id, person.id, canonical]);
     });
+    const updateSize = (acaraId, registrationId, body) => transaction(acaraId, async conn => {
+        if (!saizBajuAcara.includes(body.saiz_baju)) throw ralatAcara('Pilih saiz baju yang sah.');
+        const [[p]] = await conn.query(`SELECT id, peserta_json FROM penyertaan_acara
+            WHERE acara_id = ? AND id = ? AND status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
+            AND NOT (kaedah_bayaran_snapshot = 'QR_MANUAL' AND status_bayaran IN ('MENUNGGU_BAYARAN','DITOLAK') AND tamat_bayaran < UTC_TIMESTAMP()) FOR UPDATE`, [acaraId, registrationId]);
+        if (!p) throw ralatAcara('Pendaftaran aktif tidak dijumpai.', 404);
+        const roster = rosterAcara(p);
+        const person = roster.find(item => item.id === body.peserta_id);
+        if (!person) throw ralatAcara('Peserta tidak dijumpai.', 404);
+        if ((person.saiz_baju ?? null) !== body.saiz_asal) throw ralatAcara('Saiz telah berubah. Muat semula laporan.', 409);
+        person.saiz_baju = body.saiz_baju;
+        await conn.query('UPDATE penyertaan_acara SET peserta_json = ? WHERE id = ?', [JSON.stringify(roster), p.id]);
+    });
     const ages = (acaraId, noKp, body, admin = false) => transaction(acaraId, async conn => {
         const [[p]] = await conn.query(`SELECT * FROM penyertaan_acara WHERE acara_id = ? AND ${admin ? 'id' : 'no_kp'} = ? FOR UPDATE`, [acaraId, admin ? body.penyertaan_id : noKp]);
         if (!p || ['BATAL','TAMAT_TEMPOH'].includes(p.status_bayaran)) throw ralatAcara('Pendaftaran tidak dijumpai.', 404);
@@ -153,5 +166,5 @@ export function createPermainanService({ db, ready }) {
         if (rank && entries.some(e => !same(e) && e.kedudukan === rank)) throw ralatAcara('Kedudukan ini telah diberikan kepada peserta atau pasukan lain.');
         for (const e of entries.filter(same)) await conn.query('UPDATE acara_aktiviti_peserta SET kedudukan = ? WHERE id = ?', [rank, e.id]);
     });
-    return { list, save, enroll, ages, remove, result };
+    return { list, save, enroll, ages, updateSize, remove, result };
 }

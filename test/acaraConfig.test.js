@@ -79,6 +79,8 @@ test('migration dikongsi antara request; duplicate column dibenarkan', async () 
 });
 test('kategori hari keluarga dan kursus serasi dengan jenis acara sedia ada', () => {
     assert.equal(normalizeAcaraConfig({ kategori_acara: 'HARI_KELUARGA' }).kategori_acara, 'HARI_KELUARGA');
+    assert.equal(normalizeAcaraConfig({ kategori_acara:'HARI_KELUARGA', perlu_saiz_baju:'false' }).perlu_saiz_baju, 1);
+    assert.equal(normalizeAcaraConfig({ kategori_acara:'JAMUAN', perlu_saiz_baju:'false' }).perlu_saiz_baju, 0);
     assert.equal(jenisUntukKategori('HARI_KELUARGA'), 'SOSIAL');
     assert.equal(jenisUntukKategori('KURSUS'), 'MESYUARAT');
     assert.equal(normalizeAcaraConfig({ jenis_acara: 'SUKAN' }).kategori_acara, 'SUKAN');

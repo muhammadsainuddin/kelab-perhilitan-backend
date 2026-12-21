@@ -2,7 +2,8 @@ import db from '../config/db.js';
 import bcrypt from 'bcryptjs';
 import { bulanFPXSQL, manualYuranSQL, statusYuranSQL } from '../utils/yuranStatus.js';
 import sendEmail from '../utils/sendEmail.js';
-import { KELAB, footerEmelHTML } from '../config/kelab.js';
+import { KELAB } from '../config/kelab.js';
+import { renderEmail } from '../utils/emailTemplate.js';
 
 // ==========================================
 // 1. Ambil Profil & Logik Status Berbayar
@@ -244,30 +245,20 @@ export const hubungiKelab = async (req, res) => {
 
         const tarikhHantar = new Date().toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'full', timeStyle: 'short' });
 
-        const htmlKelab = `
-            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e0e0e0;border-radius:8px;overflow:hidden;">
-              <div style="background:#081C15;padding:24px 28px;">
-                <h2 style="margin:0;color:#95D5B2;font-size:18px;letter-spacing:1px;">PERTANYAAN / BANTUAN AHLI</h2>
-                <p style="margin:6px 0 0;color:rgba(149,213,178,0.6);font-size:12px;">${KELAB.namaPendek}</p>
-              </div>
-              <div style="padding:24px 28px;">
-                <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:20px;">
-                  <tr style="background:#f8fafc;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;width:140px;">Nama Ahli</td><td style="padding:8px 12px;color:#0f172a;">${ahli.nama_pegawai || '-'}</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;">No. Ahli</td><td style="padding:8px 12px;color:#0f172a;">${ahli.no_ahli || '-'}</td></tr>
-                  <tr style="background:#f8fafc;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;">No. KP</td><td style="padding:8px 12px;color:#0f172a;">${no_kp}</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;">Penempatan</td><td style="padding:8px 12px;color:#0f172a;">${ahli.nama_penempatan || '-'}</td></tr>
-                  <tr style="background:#f8fafc;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;">No. Telefon</td><td style="padding:8px 12px;color:#0f172a;">${ahli.phone || '-'}</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;">E-mel Ahli</td><td style="padding:8px 12px;color:#0f172a;">${ahli.emel || '-'}</td></tr>
-                  <tr style="background:#f8fafc;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;">Subjek</td><td style="padding:8px 12px;font-weight:bold;color:#1b4332;">${subjek}</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;">Tarikh</td><td style="padding:8px 12px;color:#0f172a;">${tarikhHantar}</td></tr>
-                </table>
-                <div style="background:#f8fafc;border-left:4px solid #52B788;border-radius:4px;padding:16px 18px;">
-                  <p style="margin:0 0 6px;font-size:11px;font-weight:bold;color:#64748b;text-transform:uppercase;letter-spacing:1px;">Mesej</p>
-                  <p style="margin:0;font-size:13px;color:#0f172a;line-height:1.7;white-space:pre-wrap;">${mesej.trim()}</p>
-                </div>
-              </div>
-              ${footerEmelHTML()}
-            </div>`;
+        const htmlKelab = renderEmail({
+            title: 'Pertanyaan ahli',
+            details: [
+                ['Nama ahli', ahli.nama_pegawai],
+                ['No. ahli', ahli.no_ahli],
+                ['No. kad pengenalan', no_kp],
+                ['Penempatan', ahli.nama_penempatan],
+                ['No. telefon', ahli.phone],
+                ['E-mel', ahli.emel],
+                ['Subjek', subjek],
+                ['Tarikh', tarikhHantar],
+            ],
+            quote: ['Mesej', mesej.trim()],
+        });
 
         await sendEmail({
             email: KELAB.emel,
@@ -277,20 +268,13 @@ export const hubungiKelab = async (req, res) => {
 
         // Hantar pengesahan kepada ahli jika ada emel
         if (ahli.emel) {
-            const htmlAhli = `
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e0e0e0;border-radius:8px;overflow:hidden;">
-                  <div style="background:#081C15;padding:24px 28px;">
-                    <h2 style="margin:0;color:#95D5B2;font-size:18px;">Pertanyaan Anda Telah Diterima</h2>
-                  </div>
-                  <div style="padding:24px 28px;font-size:13px;color:#0f172a;line-height:1.8;">
-                    <p>Assalamualaikum <strong>${ahli.nama_pegawai || 'Ahli'}</strong>,</p>
-                    <p>Pertanyaan anda bertajuk <strong>"${subjek}"</strong> telah diterima oleh Urusetia ${KELAB.namaPendek} pada ${tarikhHantar}.</p>
-                    <p>Kami akan menghubungi anda dalam masa terdekat. Sekiranya mendesak, sila hubungi kami terus di:</p>
-                    <p style="margin:12px 0;"><strong>E-mel:</strong> ${KELAB.emel}<br/><strong>Tel:</strong> 03-9075 2872</p>
-                    <p>Terima kasih.</p>
-                  </div>
-                  ${footerEmelHTML()}
-                </div>`;
+            const htmlAhli = renderEmail({
+                title: 'Pertanyaan anda telah diterima',
+                greeting: `Assalamualaikum ${ahli.nama_pegawai || 'Ahli'},`,
+                intro: `Urus setia ${KELAB.namaPendek} telah menerima pertanyaan anda. Kami akan menghubungi anda dalam masa terdekat.`,
+                details: [['Subjek', subjek], ['Tarikh diterima', tarikhHantar]],
+                note: ['Perlukan bantuan segera?', `Hubungi kami di 03-9075 2872 atau melalui ${KELAB.emel}.`],
+            });
             await sendEmail({ email: ahli.emel, subject: `Pertanyaan Diterima — ${subjek}`, message: htmlAhli });
         }
 

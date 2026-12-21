@@ -1,6 +1,7 @@
 import db from '../config/db.js';
 import sendEmail from '../utils/sendEmail.js';
-import { KELAB, footerEmelHTML, ccPengurusan } from '../config/kelab.js';
+import { KELAB, ccPengurusan } from '../config/kelab.js';
+import { appUrl, renderEmail } from '../utils/emailTemplate.js';
 
 // ==========================================
 // 1. Semak Profil & Status Keahlian Kelab
@@ -94,24 +95,17 @@ export const mohonBerhenti = async (req, res) => {
                 email: KELAB.emel,
                 cc: ccPengurusan(),
                 subject: `[Kelab PERHILITAN] Permohonan Berhenti Ahli — ${ahli?.nama_pegawai || no_kp}`,
-                message: `
-<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-  <div style="background:#7F1D1D;padding:24px;text-align:center;">
-    <h2 style="color:#fff;margin:0;font-size:18px;">Permohonan Berhenti Ahli</h2>
-    <p style="color:#fca5a5;font-size:11px;margin:4px 0 0;">Kelab PERHILITAN — Sistem Pengurusan Ahli</p>
-  </div>
-  <div style="padding:24px;background:#fff;color:#1e293b;font-size:13px;line-height:1.7;">
-    <p>Terdapat permohonan berhenti ahli yang memerlukan tindakan:</p>
-    <table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:12px;">
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;width:40%;">Nama</td><td style="padding:8px 0;">${ahli?.nama_pegawai || '—'}</td></tr>
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;">No. Kad Pengenalan</td><td style="padding:8px 0;font-family:monospace;">${no_kp}</td></tr>
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;">No. Ahli</td><td style="padding:8px 0;">${ahli?.no_ahli || '—'}</td></tr>
-      <tr><td style="padding:8px 0;color:#64748b;font-weight:bold;vertical-align:top;">Sebab Berhenti</td><td style="padding:8px 0;">${sebab_berhenti || '(tiada sebab dinyatakan)'}</td></tr>
-    </table>
-    <p style="margin-top:18px;font-size:12px;color:#64748b;">Sila log masuk ke panel pentadbir untuk memproses permohonan ini.</p>
-  </div>
-  ${footerEmelHTML()}
-</div>`
+                message: renderEmail({
+                    title: 'Permohonan berhenti ahli',
+                    intro: 'Sila semak dan proses permohonan ini di panel pentadbir.',
+                    details: [
+                        ['Nama', ahli?.nama_pegawai],
+                        ['No. kad pengenalan', no_kp],
+                        ['No. ahli', ahli?.no_ahli],
+                        ['Sebab berhenti', sebab_berhenti || 'Tiada sebab dinyatakan'],
+                    ],
+                    action: { label: 'Semak permohonan', url: appUrl('admin/berhenti') },
+                }),
             });
         } catch { /* emel gagal tidak henti proses */ }
 

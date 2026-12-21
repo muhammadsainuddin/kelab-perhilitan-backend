@@ -4,7 +4,8 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import sendEmail from '../utils/sendEmail.js';
 import { messages, getLang } from '../utils/lang.js';
-import { KELAB, footerEmelHTML, ccPengurusan } from '../config/kelab.js';
+import { KELAB, ccPengurusan } from '../config/kelab.js';
+import { appUrl, renderEmail, resetEmail } from '../utils/emailTemplate.js';
 import { bacaStatusMaintenance } from '../middleware/maintenanceMiddleware.js';
 
 const PERANAN_ADMIN = ['Admin', 'Super Admin'];
@@ -110,25 +111,18 @@ export const daftarBaru = async (req, res) => {
                 email: KELAB.emel,
                 cc: ccPengurusan(),
                 subject: `[Kelab PERHILITAN] Permohonan Daftar Baharu — ${nama_penuh.trim().toUpperCase()}`,
-                message: `
-<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-  <div style="background:#0F4C3A;padding:24px;text-align:center;">
-    <h2 style="color:#fff;margin:0;font-size:18px;">Permohonan Daftar Baharu</h2>
-    <p style="color:#95D5B2;font-size:11px;margin:4px 0 0;">Kelab PERHILITAN — Sistem Pengurusan Ahli</p>
-  </div>
-  <div style="padding:24px;background:#fff;color:#1e293b;font-size:13px;line-height:1.7;">
-    <p>Terdapat permohonan keahlian baharu yang memerlukan kelulusan anda:</p>
-    <table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:12px;">
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;width:40%;">Nama</td><td style="padding:8px 0;">${nama_penuh.trim().toUpperCase()}</td></tr>
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;">No. Kad Pengenalan</td><td style="padding:8px 0;font-family:monospace;">${icClean}</td></tr>
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;">Gred</td><td style="padding:8px 0;">${gred}</td></tr>
-      <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;font-weight:bold;">Tarikh Lapor Diri</td><td style="padding:8px 0;">${new Date(tarikh_lapor_diri).toLocaleDateString('ms-MY', { dateStyle: 'long' })}</td></tr>
-      <tr><td style="padding:8px 0;color:#64748b;font-weight:bold;">E-mel</td><td style="padding:8px 0;">${emel || '—'}</td></tr>
-    </table>
-    <p style="margin-top:18px;font-size:12px;color:#64748b;">Sila log masuk ke panel pentadbir untuk meluluskan atau menolak permohonan ini.</p>
-  </div>
-  ${footerEmelHTML()}
-</div>`
+                message: renderEmail({
+                    title: 'Permohonan keahlian baharu',
+                    intro: 'Semak maklumat pemohon sebelum meluluskan atau menolak permohonan di panel pentadbir.',
+                    details: [
+                        ['Nama', nama_penuh.trim().toUpperCase()],
+                        ['No. kad pengenalan', icClean],
+                        ['Gred', gred],
+                        ['Tarikh lapor diri', new Date(tarikh_lapor_diri).toLocaleDateString('ms-MY', { dateStyle: 'long' })],
+                        ['E-mel', emel],
+                    ],
+                    action: { label: 'Semak permohonan', url: appUrl('admin/ahli') },
+                }),
             });
         } catch (e) { /* emel gagal tidak henti proses */ }
 
@@ -261,12 +255,8 @@ export const login = async (req, res) => {
 // 3. Lupa Kata Laluan (Forgot Password)
 // ==========================================
 export const forgotPassword = async (req, res) => {
-    // Pengendalian fungsi bahasa jika wujud
-    let msg = { noUser: "E-mel tidak dijumpai.", emailSubject: "Tukar Kata Laluan", resetEmailSent: "E-mel tetapan semula dihantar.", emailFailed: "Gagal menghantar e-mel." };
-    try {
-        const lang = getLang ? getLang(req) : 'ms';
-        if (messages && messages[lang]) msg = messages[lang];
-    } catch(e) {}
+    const lang = getLang(req);
+    const msg = messages[lang];
 
     const { email } = req.body;
 
@@ -287,58 +277,7 @@ export const forgotPassword = async (req, res) => {
 
         await db.query('UPDATE users SET reset_token = ?, reset_token_expiry = ? WHERE id = ?', [hashedResetToken, expiryTime, user.id]);
 
-        // Hash history — URL mesti ada /#/ supaya Vue Router boleh kendalikan
-        const resetUrl = `${process.env.FRONTEND_URL}/#/reset-password/${resetToken}`;
-        const namaPengguna = user.nama_pegawai || 'Ahli Kelab';
-
-        const emailTemplate = `
-<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-
-  <!-- Header -->
-  <div style="background:#0F4C3A;padding:28px 24px;text-align:center;">
-    <p style="color:#95D5B2;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:2.5px;margin:0 0 6px 0;">Kelab Sukan &amp; Kebajikan</p>
-    <h1 style="color:#ffffff;font-size:22px;font-weight:bold;margin:0;letter-spacing:0.5px;">KELAB PERHILITAN</h1>
-    <p style="color:rgba(255,255,255,0.5);font-size:10px;margin:5px 0 0 0;">No. Pendaftaran: ${KELAB.noPertubuhan}</p>
-  </div>
-
-  <!-- Tajuk tindakan -->
-  <div style="background:#1B4332;padding:10px 24px;text-align:center;">
-    <p style="color:#52B788;font-size:12px;font-weight:bold;text-transform:uppercase;letter-spacing:1.5px;margin:0;">
-      Permohonan Tetapan Semula Kata Laluan
-    </p>
-  </div>
-
-  <!-- Badan -->
-  <div style="padding:30px 28px;background:#ffffff;color:#1e293b;line-height:1.75;">
-    <p style="margin:0 0 16px 0;">Kepada <strong>${namaPengguna}</strong>,</p>
-    <p style="margin:0 0 14px 0;">${msg.emailBody1}</p>
-    <p style="margin:0 0 24px 0;">${msg.emailBody2}</p>
-
-    <!-- Butang reset -->
-    <div style="text-align:center;margin:28px 0;">
-      <a href="${resetUrl}"
-        style="background:#0F4C3A;color:#ffffff;padding:14px 36px;text-decoration:none;border-radius:8px;font-weight:bold;font-size:14px;letter-spacing:0.3px;display:inline-block;">
-        ${msg.emailBtn}
-      </a>
-    </div>
-
-    <!-- Pautan fallback -->
-    <p style="font-size:11px;color:#64748b;margin:20px 0 3px 0;">Jika butang di atas tidak berfungsi, salin pautan berikut ke pelayar web anda:</p>
-    <p style="font-size:11px;word-break:break-all;margin:0 0 24px 0;">
-      <a href="${resetUrl}" style="color:#0F4C3A;">${resetUrl}</a>
-    </p>
-
-    <!-- Notis keselamatan -->
-    <div style="background:#fffbeb;border-left:3px solid #f59e0b;padding:12px 16px;border-radius:0 6px 6px 0;">
-      <p style="margin:0 0 4px 0;font-size:12px;font-weight:bold;color:#92400e;">Notis Keselamatan</p>
-      <p style="margin:0;font-size:12px;color:#78350f;">${msg.emailIgnore}</p>
-    </div>
-  </div>
-
-  <!-- Footer -->
-  ${footerEmelHTML()}
-
-</div>`;
+        const emailTemplate = resetEmail(lang, msg, user.nama_pegawai, resetToken);
 
         await sendEmail({ email: user.email, subject: msg.emailSubject, message: emailTemplate });
         res.status(200).json({ message: msg.resetEmailSent });
@@ -392,38 +331,12 @@ export const requestDeletion = async (req, res) => {
     try {
         const tarikh = new Date().toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'full', timeStyle: 'short' });
 
-        const emailTemplate = `
-<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-  <div style="background:#7F1D1D;padding:28px 24px;text-align:center;">
-    <p style="color:#FECACA;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:2.5px;margin:0 0 6px 0;">Kelab PERHILITAN — Sistem Pengurusan Ahli</p>
-    <h1 style="color:#ffffff;font-size:20px;font-weight:bold;margin:0;">Permohonan Pemadaman Akaun</h1>
-  </div>
-  <div style="padding:28px;background:#ffffff;color:#1e293b;line-height:1.75;">
-    <p style="margin:0 0 16px 0;">Permohonan baharu telah diterima melalui borang pemadaman akaun:</p>
-    <table style="width:100%;border-collapse:collapse;font-size:13px;">
-      <tr style="border-bottom:1px solid #f1f5f9;">
-        <td style="padding:10px 0;font-weight:bold;color:#64748b;width:40%;">E-mel</td>
-        <td style="padding:10px 0;color:#0f172a;">${email}</td>
-      </tr>
-      <tr style="border-bottom:1px solid #f1f5f9;">
-        <td style="padding:10px 0;font-weight:bold;color:#64748b;">No. Kad Pengenalan</td>
-        <td style="padding:10px 0;color:#0f172a;font-family:monospace;">${no_kp}</td>
-      </tr>
-      <tr style="border-bottom:1px solid #f1f5f9;">
-        <td style="padding:10px 0;font-weight:bold;color:#64748b;">Sebab</td>
-        <td style="padding:10px 0;color:#0f172a;">${sebab || '—'}</td>
-      </tr>
-      <tr>
-        <td style="padding:10px 0;font-weight:bold;color:#64748b;">Tarikh & Masa</td>
-        <td style="padding:10px 0;color:#0f172a;">${tarikh}</td>
-      </tr>
-    </table>
-    <div style="margin-top:24px;background:#FEF3C7;border-left:3px solid #F59E0B;padding:12px 16px;border-radius:0 6px 6px 0;">
-      <p style="margin:0;font-size:12px;color:#92400E;">Sila proses permohonan ini dalam tempoh <strong>14 hari bekerja</strong> dan maklumkan kepada pemohon melalui e-mel.</p>
-    </div>
-  </div>
-  ${footerEmelHTML()}
-</div>`;
+        const emailTemplate = renderEmail({
+            title: 'Permohonan pemadaman akaun',
+            intro: 'Kami menerima permohonan baharu melalui borang pemadaman akaun.',
+            details: [['E-mel', email], ['No. kad pengenalan', no_kp], ['Sebab', sebab], ['Tarikh dan masa', tarikh]],
+            note: ['Tindakan dalam 14 hari bekerja', 'Proses permohonan ini dan maklumkan keputusannya kepada pemohon melalui e-mel.'],
+        });
 
         await sendEmail({
             email: KELAB.emel,

@@ -2,7 +2,7 @@ import { statusYuranSQL } from '../utils/yuranStatus.js';
 import db from '../config/db.js';
 import { ensurePenyertaanSchema } from '../utils/acaraRuntime.js';
 import { daftarPeserta, batalPendaftaran, daftarPesertaAdmin } from './acaraPendaftaranController.js';
-import { normalizeAcaraConfig, jenisUntukKategori } from '../utils/acaraConfig.js';
+import { normalizeAcaraConfig, jenisUntukKategori, saizBajuAcara } from '../utils/acaraConfig.js';
 import { acaraSaveError } from '../utils/acaraMigration.js';
 
 // Derive jantina dari no_kp — digit akhir ganjil = Lelaki, genap = Perempuan
@@ -442,7 +442,7 @@ export const analisisAcara = async (req, res) => {
     try {
         await ensurePenyertaanSchema();
         const [[acara]] = await db.query(
-            `SELECT id, nama_acara, jenis_acara, senarai_sukan, tarikh_acara FROM acara WHERE id = ?`, [id]
+            `SELECT id, nama_acara, jenis_acara, kategori_acara, senarai_sukan, tarikh_acara FROM acara WHERE id = ?`, [id]
         );
         if (!acara) return res.status(404).json({ success: false, message: "Acara tidak dijumpai." });
 
@@ -460,6 +460,7 @@ export const analisisAcara = async (req, res) => {
             JOIN users u ON p.no_kp = u.no_kp
             LEFT JOIN penempatan pt ON u.penempatan_id = pt.id
             WHERE p.acara_id = ? AND p.status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')
+              AND NOT (p.kaedah_bayaran_snapshot = 'QR_MANUAL' AND p.status_bayaran IN ('MENUNGGU_BAYARAN','DITOLAK') AND p.tamat_bayaran < UTC_TIMESTAMP())
             ORDER BY p.id ASC
         `, [id]);
 
@@ -478,6 +479,7 @@ export const analisisAcara = async (req, res) => {
         };
 
         const senaraiSukan = safeArr(acara.senarai_sukan);
+        const saizCount = new Map(saizBajuAcara.map(size => [size, 0]));
         const perSukan = {};
         senaraiSukan.forEach(s => {
             perSukan[s] = { sukan: s, jumlah: 0, pegawai: 0, sokongan: 0, peserta: [] };
@@ -488,13 +490,20 @@ export const analisisAcara = async (req, res) => {
             const sukan = safeArr(p.sukan_dipilih);
             const kategori = isPegawai(p.gred) ? 'pegawai' : 'sokongan';
             const bilanganOrang = Math.max(1, Number(p.bilangan_orang || 1));
+            const group = safeArr(p.peserta_json);
+            const sizes = Array.isArray(group) ? group.map(person => person?.saiz_baju) : [];
+            if (!sizes.length && acara.kategori_acara !== 'HARI_KELUARGA') sizes.push(p.saiz_baju);
+            for (let i = 0; i < Math.max(bilanganOrang, sizes.length); i++) {
+                const size = sizes[i] === 'XXL' ? '2XL' : sizes[i] || 'TIADA';
+                saizCount.set(size, (saizCount.get(size) || 0) + 1);
+            }
             const rekod = {
                 penyertaan_id: p.penyertaan_id,
                 no_kp: p.no_kp,
                 nama_pegawai: p.nama_pegawai,
                 jantina: p.jantina || deriveJantina(p.no_kp) || '—',
                 gred: p.gred || '—',
-                saiz_baju: p.saiz_baju || '—',
+                saiz_baju: sizes[0] || '—',
                 no_ahli: p.no_ahli || '—',
                 penempatan: p.penempatan || '—',
                 bilangan_orang: bilanganOrang,
@@ -516,16 +525,7 @@ export const analisisAcara = async (req, res) => {
             }
         });
 
-        const saizCount = {};
-        peserta.forEach(p => {
-            let group = [];
-            try { group = typeof p.peserta_json === 'string' ? JSON.parse(p.peserta_json) : (p.peserta_json || []); } catch {}
-            const sizes = Array.isArray(group) && group.length ? group.map(person => person.saiz_baju) : [p.saiz_baju];
-            sizes.forEach(size => { const s = (size || 'TIADA').toUpperCase(); saizCount[s] = (saizCount[s] || 0) + 1; });
-        });
-        const susunanSaiz = ['2XS','XS','S','M','L','XL','XXL','2XL','3XL','4XL','5XL','6XL','2','4','6','8','10','12','14','16'];
-        const statistikSaiz = susunanSaiz.map(s => ({ saiz: s, bilangan: saizCount[s] || 0 }));
-        if (saizCount['TIADA']) statistikSaiz.push({ saiz: 'TIADA', bilangan: saizCount['TIADA'] });
+        const statistikSaiz = Array.from(saizCount, ([saiz, bilangan]) => ({ saiz, bilangan }));
 
         const jumlahPegawai = peserta.filter(p => isPegawai(p.gred)).length;
         const jumlahLelaki = peserta.filter(p => p.jantina === 'Lelaki').length;

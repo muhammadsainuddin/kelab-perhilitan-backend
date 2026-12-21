@@ -4,7 +4,8 @@
 // ============================================================
 import db from '../config/db.js';
 import sendEmail from '../utils/sendEmail.js';
-import { KELAB, ccPengurusan } from '../config/kelab.js';
+import { ccPengurusan } from '../config/kelab.js';
+import { appUrl, renderEmail } from '../utils/emailTemplate.js';
 
 // ── Auto-Migration ──────────────────────────────────────────
 (async () => {
@@ -52,64 +53,35 @@ const janaNoTiket = async () => {
     return `SOK-${tahun}-${String(parseInt(bil) + 1).padStart(5, '0')}`;
 };
 
-const warnaPetaStatus = {
-    BARU: '#2563eb', DALAM_PROSES: '#d97706', SELESAI: '#16a34a', DITOLAK: '#dc2626'
-};
-const labelPetaStatus = {
-    BARU: 'Baru', DALAM_PROSES: 'Dalam Proses', SELESAI: 'Selesai', DITOLAK: 'Ditolak'
-};
-
-const hantarNotifAdmin = async (no_tiket, tajukEmel, kandungan) => {
+const hantarNotifAdmin = async (subject, content) => {
     try {
         await sendEmail({
             email: process.env.EMAIL_USER,
             cc: ccPengurusan(),
-            subject: tajukEmel,
-            message: `
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#0F172A;">
-                    <div style="background:#081C15;padding:20px 24px;border-radius:12px 12px 0 0;">
-                        <h2 style="color:#95D5B2;margin:0;font-size:16px;">🎫 ${KELAB.namaPendek} — Sistem Sokongan</h2>
-                    </div>
-                    <div style="background:#F8FAFC;padding:20px 24px;border:1px solid #E2E8F0;border-top:none;">
-                        ${kandungan}
-                        <p style="margin-top:20px;font-size:11px;color:#94a3b8;">
-                            Log masuk ke <a href="${process.env.FRONTEND_URL}/admin/sokongan">panel admin</a> untuk membalas.
-                        </p>
-                    </div>
-                </div>
-            `
+            subject,
+            message: renderEmail({
+                ...content,
+                action: { label: 'Buka panel sokongan', url: appUrl('admin/sokongan') },
+            }),
         });
-    } catch {}
+    } catch (err) { console.error('[Sokongan] E-mel pentadbir gagal:', err.message); }
 };
 
-const hantarNotifAhli = async (emel, nama, no_tiket, subjek, tajukEmel, kandungan) => {
-    if (!emel) return;
+const hantarNotifAhli = async (tiket, subject, content) => {
+    if (!tiket.emel_pengirim) return;
     try {
         await sendEmail({
-            email: emel,
-            subject: tajukEmel,
-            message: `
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#0F172A;">
-                    <div style="background:#081C15;padding:20px 24px;border-radius:12px 12px 0 0;">
-                        <h2 style="color:#95D5B2;margin:0;font-size:16px;">🎫 ${KELAB.namaPendek} — Tiket ${no_tiket}</h2>
-                    </div>
-                    <div style="background:#F8FAFC;padding:20px 24px;border:1px solid #E2E8F0;border-top:none;">
-                        <p>Salam ${nama},</p>
-                        ${kandungan}
-                        <div style="margin-top:16px;padding:12px 16px;background:#FEF3C7;border-radius:8px;border-left:4px solid #F59E0B;">
-                            <p style="margin:0;font-size:11px;color:#92400e;">
-                                <strong>Nota Penting:</strong> Untuk membalas, sila log masuk ke aplikasi.
-                                Jangan balas emel ini secara langsung kerana ia tidak dipantau.
-                            </p>
-                        </div>
-                        <p style="margin-top:16px;font-size:11px;color:#94a3b8;">
-                            Akses tiket: <a href="${process.env.FRONTEND_URL}">${process.env.FRONTEND_URL}</a>
-                        </p>
-                    </div>
-                </div>
-            `
+            email: tiket.emel_pengirim,
+            subject,
+            message: renderEmail({
+                ...content,
+                greeting: `Salam ${tiket.nama_pengirim || 'Ahli Kelab'},`,
+                details: [['No. tiket', tiket.no_tiket], ['Subjek', tiket.subjek], ...content.details],
+                action: { label: 'Buka profil ahli', url: appUrl('dashboard/profil') },
+                note: ['Cara membalas', 'Buka tiket sokongan dalam profil anda untuk membalas. Peti masuk e-mel ini tidak dipantau.'],
+            }),
         });
-    } catch {}
+    } catch (err) { console.error('[Sokongan] E-mel ahli gagal:', err.message); }
 };
 
 // ── AHLI ────────────────────────────────────────────────────
@@ -151,17 +123,16 @@ export const hantarTiketBaru = async (req, res) => {
          r.insertId]
     );
 
-    await hantarNotifAdmin(noTiket, `[Tiket Baru] ${noTiket} — ${subjek}`, `
-        <table style="width:100%;border-collapse:collapse;font-size:13px;">
-            <tr><td style="padding:6px 0;font-weight:bold;width:130px;color:#64748b;">No. Tiket</td><td>${noTiket}</td></tr>
-            <tr><td style="padding:6px 0;font-weight:bold;color:#64748b;">Pengirim</td><td>${pengirim?.nama || req.user.no_kp}</td></tr>
-            <tr><td style="padding:6px 0;font-weight:bold;color:#64748b;">Kategori</td><td>${kategori}</td></tr>
-            <tr><td style="padding:6px 0;font-weight:bold;color:#64748b;">Subjek</td><td>${subjek}</td></tr>
-        </table>
-        <div style="background:white;padding:12px 16px;border-left:4px solid #0F4C3A;margin-top:12px;border-radius:4px;">
-            <strong>Kandungan:</strong><br><br>${kandungan.replace(/\n/g, '<br>')}
-        </div>
-    `);
+    await hantarNotifAdmin(`[Tiket Baru] ${noTiket} — ${subjek}`, {
+        title: 'Tiket sokongan baharu',
+        details: [
+            ['No. tiket', noTiket],
+            ['Pengirim', pengirim?.nama || req.user.no_kp],
+            ['Kategori', kategori],
+            ['Subjek', subjek],
+        ],
+        quote: ['Mesej ahli', kandungan],
+    });
 
     res.status(201).json({ message: 'Tiket berjaya dihantar.', no_tiket: noTiket, id: r.insertId });
 };
@@ -206,12 +177,11 @@ export const balasTiketAhli = async (req, res) => {
     await db.query(`UPDATE tiket_sokongan SET tarikh_kemaskini = NOW() WHERE id = ?`, [tiket.id]);
 
     const [[pengirim]] = await db.query(`SELECT nama_pegawai AS nama FROM users WHERE no_kp = ?`, [req.user.no_kp]);
-    await hantarNotifAdmin(tiket.no_tiket, `[Balasan Ahli] ${tiket.no_tiket} — ${tiket.subjek}`, `
-        <p style="font-size:13px;"><strong>${pengirim?.nama || req.user.no_kp}</strong> membalas tiket <strong>${tiket.no_tiket}</strong>:</p>
-        <div style="background:white;padding:12px 16px;border-left:4px solid #FBBF24;margin-top:8px;border-radius:4px;font-size:13px;">
-            ${kandungan.replace(/\n/g, '<br>')}
-        </div>
-    `);
+    await hantarNotifAdmin(`[Balasan Ahli] ${tiket.no_tiket} — ${tiket.subjek}`, {
+        title: 'Balasan baharu daripada ahli',
+        details: [['No. tiket', tiket.no_tiket], ['Subjek', tiket.subjek], ['Pengirim', pengirim?.nama || req.user.no_kp]],
+        quote: ['Balasan ahli', kandungan],
+    });
 
     res.json({ message: 'Balasan berjaya dihantar.' });
 };
@@ -305,21 +275,11 @@ export const balasTiketAdmin = async (req, res) => {
          tiket.id]
     );
 
-    await hantarNotifAhli(
-        tiket.emel_pengirim, tiket.nama_pengirim, tiket.no_tiket, tiket.subjek,
-        `[Maklum Balas] ${tiket.no_tiket} — ${tiket.subjek}`,
-        `
-        <p>Terdapat maklum balas baharu bagi tiket anda:</p>
-        <table style="width:100%;font-size:13px;border-collapse:collapse;">
-            <tr><td style="padding:4px 0;font-weight:bold;width:120px;color:#64748b;">No. Tiket</td><td>${tiket.no_tiket}</td></tr>
-            <tr><td style="padding:4px 0;font-weight:bold;color:#64748b;">Subjek</td><td>${tiket.subjek}</td></tr>
-            <tr><td style="padding:4px 0;font-weight:bold;color:#64748b;">Dijawab oleh</td><td>${admin?.nama || 'Urusetia'}</td></tr>
-        </table>
-        <div style="background:white;padding:12px 16px;border-left:4px solid #0F4C3A;margin-top:12px;border-radius:4px;font-size:13px;">
-            ${kandungan.replace(/\n/g, '<br>')}
-        </div>
-        `
-    );
+    await hantarNotifAhli(tiket, `[Maklum Balas] ${tiket.no_tiket} — ${tiket.subjek}`, {
+        title: 'Urus setia membalas tiket anda',
+        details: [['Dijawab oleh', admin?.nama || 'Urus setia']],
+        quote: ['Maklum balas', kandungan],
+    });
 
     res.json({ message: 'Balasan berjaya dihantar.' });
 };
@@ -349,23 +309,11 @@ export const kemaskiniStatusTiket = async (req, res) => {
          tiket.id]
     );
 
-    await hantarNotifAhli(
-        tiket.emel_pengirim, tiket.nama_pengirim, tiket.no_tiket, tiket.subjek,
-        `[Kemaskini Status] ${tiket.no_tiket} — ${tiket.subjek}`,
-        `
-        <p>Status tiket anda telah dikemaskini:</p>
-        <table style="width:100%;font-size:13px;border-collapse:collapse;">
-            <tr><td style="padding:4px 0;font-weight:bold;width:120px;color:#64748b;">No. Tiket</td><td>${tiket.no_tiket}</td></tr>
-            <tr><td style="padding:4px 0;font-weight:bold;color:#64748b;">Subjek</td><td>${tiket.subjek}</td></tr>
-            <tr><td style="padding:4px 0;font-weight:bold;color:#64748b;">Status Baharu</td>
-                <td><strong style="color:${warnaPetaStatus[status]}">${labelPetaStatus[status]}</strong></td></tr>
-        </table>
-        ${catatan_penutup ? `
-        <div style="background:white;padding:12px 16px;border-left:4px solid ${warnaPetaStatus[status]};margin-top:12px;border-radius:4px;font-size:13px;">
-            <strong>Nota:</strong><br>${catatan_penutup.replace(/\n/g, '<br>')}
-        </div>` : ''}
-        `
-    );
+    await hantarNotifAhli(tiket, `[Kemaskini Status] ${tiket.no_tiket} — ${tiket.subjek}`, {
+        title: 'Status tiket dikemas kini',
+        details: [['Status baharu', labelStatus[status]]],
+        quote: catatan_penutup && ['Nota', catatan_penutup],
+    });
 
     res.json({ message: 'Status tiket berjaya dikemaskini.' });
 };
