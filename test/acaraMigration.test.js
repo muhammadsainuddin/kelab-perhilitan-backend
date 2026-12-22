@@ -3,6 +3,30 @@ import assert from 'node:assert/strict';
 import { ensureAcaraColumns, acaraSaveError } from '../src/utils/acaraMigration.js';
 import { createAcaraSchema, acaraColumns } from '../src/utils/acaraConfig.js';
 import { createPenyertaanSchema } from '../src/utils/acaraPenyertaan.js';
+import { createPermainanSchema } from '../src/utils/acaraPermainan.js';
+
+test('migrasi acara melengkapkan skema lama dan tidak mengubah jadual selepas restart', async () => {
+    const fields = new Map(['acara','penyertaan_acara','acara_bil_fpx','acara_aktiviti','acara_aktiviti_peserta']
+        .map(table => [table, new Set(['id'])]));
+    const changes = [];
+    const db = { query: async sql => {
+        if (sql.startsWith('SHOW TABLES')) return [[{ table: 'acara_bil_fpx' }]];
+        if (sql.includes('information_schema.TABLES')) return [[{ nama: 'acara_aktiviti' }, { nama: 'acara_aktiviti_peserta' }]];
+        const [, table, , column] = sql.split('`');
+        if (sql.startsWith('SHOW COLUMNS')) return [Array.from(fields.get(table), Field => ({ Field }))];
+        assert.match(sql, /^ALTER TABLE .* ADD COLUMN /);
+        fields.get(table).add(column);
+        changes.push(sql);
+        return [{}];
+    }};
+    const restart = () => createPermainanSchema(db, createPenyertaanSchema(db, createAcaraSchema(db)))();
+    await restart();
+    for (const table of ['acara', 'penyertaan_acara']) assert.ok(fields.get(table).has('kunci_penyertaan'));
+    for (const table of ['acara_aktiviti', 'acara_aktiviti_peserta']) assert.ok(fields.get(table).has('sub_sukaneka'));
+    changes.length = 0;
+    await restart();
+    assert.deepEqual(changes, []);
+});
 
 test('schema yang lengkap tidak menjalankan ALTER selepas restart', async () => {
     const calls = [];
@@ -26,7 +50,7 @@ test('migrasi serentak membenarkan duplicate column, tetapi ralat kebenaran tida
     await assert.rejects(ensureAcaraColumns({ query: async sql => { if (sql.startsWith('SHOW')) return [[]]; throw Object.assign(new Error('permission denied'), { code: 'ER_TABLEACCESS_DENIED_ERROR' }); } }, 'acara', { contoh: 'TEXT NULL' }), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
 });
 test('jadual FPX sedia ada tidak memerlukan CREATE atau ALTER', async () => {
-    const fields = ['sumber_pendaftaran','didaftar_oleh','bilangan_orang','jantina','peserta_json','kaedah_bayaran_snapshot','harga_seorang','jumlah_bayaran','status_bayaran','tamat_bayaran','resit_file','resit_mime','rujukan_bayaran','tarikh_bayaran','sebab_tolak','disemak_oleh','tarikh_semakan'];
+    const fields = ['kunci_penyertaan','sumber_pendaftaran','didaftar_oleh','bilangan_orang','jantina','peserta_json','kaedah_bayaran_snapshot','harga_seorang','jumlah_bayaran','status_bayaran','tamat_bayaran','resit_file','resit_mime','rujukan_bayaran','tarikh_bayaran','sebab_tolak','disemak_oleh','tarikh_semakan'];
     const query = async sql => {
         if (sql.startsWith('SHOW TABLES')) return [[{ table: 'acara_bil_fpx' }]];
         if (sql.includes('`acara_bil_fpx`')) return [[{ Field: 'semakan_akhir' }]];

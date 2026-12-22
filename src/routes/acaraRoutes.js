@@ -1,4 +1,4 @@
-import { senaraiPermainan, simpanPermainan, padamPermainan, sertaiPermainan, umurPesertaPermainan, keputusanPermainan, saizPesertaAcara } from '../controllers/acaraPermainanController.js';
+import { senaraiPermainan, simpanPermainan, padamPermainan, sertaiPermainan, umurPesertaPermainan, keputusanPermainan, saizPesertaAcara, aktivitiPesertaAcara, butiranPesertaSaya, kunciPenyertaan } from '../controllers/acaraPermainanController.js';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { pendaftaranSaya, bilAcara, semakFpxAcara, callbackFpxAcara, hantarResitAcara, semakResitAcara, bacaResitAcara } from '../controllers/acaraPendaftaranController.js';
@@ -36,6 +36,7 @@ router.use(verifyToken);
 // LALUAN AHLI
 // ------------------------------------------
 router.get('/:acaraId/aktiviti', senaraiPermainan);
+router.put('/:acaraId/pendaftaran/:pendaftaranId/peserta', butiranPesertaSaya);
 router.put('/:acaraId/aktiviti/umur', umurPesertaPermainan);
 router.put('/:acaraId/aktiviti/:id/penyertaan', sertaiPermainan);
 router.get('/aktif', senaraiAcaraAktif);            // senarai acara aktif
@@ -54,7 +55,11 @@ router.get('/pendaftaran/:id/resit', bacaResitAcara);
 // ------------------------------------------
 const adminOnly = requireRole(['Admin', 'Super Admin', 'Bendahari']);
 router.get('/admin/:acaraId/aktiviti', adminOnly, senaraiPermainan);
+const pengesahanAdmin = requireRole(['Admin', 'Super Admin']);
+router.put('/admin/:acaraId/kunci-penyertaan', pengesahanAdmin, kunciPenyertaan);
+router.put('/admin/:acaraId/pendaftaran/:pendaftaranId/kunci-penyertaan', pengesahanAdmin, kunciPenyertaan);
 router.put('/admin/:acaraId/pendaftaran/:pendaftaranId/saiz', adminOnly, saizPesertaAcara);
+router.put('/admin/:acaraId/pendaftaran/:pendaftaranId/aktiviti', adminOnly, aktivitiPesertaAcara);
 router.post('/admin/:acaraId/aktiviti', adminOnly, simpanPermainan);
 router.put('/admin/:acaraId/aktiviti/umur', adminOnly, umurPesertaPermainan);
 router.put('/admin/:acaraId/aktiviti/:id/penyertaan', adminOnly, sertaiPermainan);

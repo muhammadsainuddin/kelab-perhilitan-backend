@@ -26,12 +26,14 @@ export const requestLogger = (req, res, next) => {
             statusCode: statusCode
         };
 
+        if (res.locals.ahliError) details.ahliError = res.locals.ahliError;
+
         if (details.requestBody && details.requestBody.password) {
             details.requestBody.password = '***DISEMBUNYIKAN***';
         }
 
         // 3. Simpan ke Database SQL
-        logToDB('INFO', req.method, req.originalUrl, `[${statusCode}] ${apiMessage}`, details, req.ip);
+        logToDB(res.locals.ahliError ? 'ERROR' : 'INFO', req.method, req.originalUrl, `[${statusCode}] ${apiMessage}`, details, req.ip);
 
         // 4. Tentukan Jenis & Warna untuk Dashboard
         let jenis = 'INFO';

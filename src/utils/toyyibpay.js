@@ -69,7 +69,10 @@ export const janaBilFPX = async ({
         billSplitPayment: 0,
         billPaymentChannel: 0,
         billChargeToCustomer: jenis === 'ACARA' ? '' : 1,
-        billExpiryDate: billExpiryDate
+        billExpiryDate: billExpiryDate,
+        billExpiryDays: 3,
+        enableDuitNowQR: 1,
+        chargeDuitNowQR: 0
     });
 
     if (contentEmail) {

@@ -12,7 +12,9 @@ export const manualYuranSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL) => `EXISTS 
 
 export const bulanFPXSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL) => `(
     SELECT COALESCE(SUM(sb.tempoh_bulan), 0) FROM sejarah_bayaran sb
-    WHERE sb.no_kp = ${alias}.no_kp AND sb.status = 'BERJAYA' AND YEAR(sb.tarikh_cipta) = ${tahun}
+    WHERE CONVERT(sb.no_kp USING utf8mb4) COLLATE utf8mb4_unicode_ci
+        = CONVERT(${alias}.no_kp USING utf8mb4) COLLATE utf8mb4_unicode_ci
+      AND sb.status = 'BERJAYA' AND YEAR(sb.tarikh_cipta) = ${tahun}
 )`;
 
 export const statusYuranSQL = (alias = 'u', tahun = TAHUN_YURAN_SQL, bulan = 'MONTH(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR))') => `CASE

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { STATUS_AKTIF_SQL, hariMalaysia, ralatAcara, validatePendaftaran, parseArrayAcara } from './acaraPenyertaan.js';
+import { STATUS_AKTIF_SQL, hariMalaysia, ralatAcara, validatePendaftaran, parseArrayAcara, semakKunciAhli } from './acaraPenyertaan.js';
 
 const inactive = ['BATAL', 'TAMAT_TEMPOH'];
 export function createAcaraRegistrationService({ db, ready, membershipPaid, gateway, enabled }) {
@@ -35,6 +35,7 @@ export function createAcaraRegistrationService({ db, ready, membershipPaid, gate
         return transaction(async conn => {
         const [[acara]] = await conn.query('SELECT * FROM acara WHERE id = ? FOR UPDATE', [body.acara_id]);
         if (!acara) throw ralatAcara('Acara tidak dijumpai.', 404);
+        if (!admin) semakKunciAhli(acara);
         const ended = (acara.tarikh_tamat || acara.tarikh_acara) && (acara.tarikh_tamat || acara.tarikh_acara) < hariMalaysia();
         if (admin ? (!['AKTIF','TUTUP'].includes(acara.status) || ended)
             : (acara.status !== 'AKTIF' || (acara.tarikh_tutup && acara.tarikh_tutup < hariMalaysia()) || ended)) throw ralatAcara('Pendaftaran acara telah ditutup atau acara telah selesai.');
@@ -44,7 +45,8 @@ export function createAcaraRegistrationService({ db, ready, membershipPaid, gate
         const data = validatePendaftaran(acara, body, user);
         await expireQr(conn, acara.id);
         const [[existing]] = await conn.query('SELECT * FROM penyertaan_acara WHERE acara_id = ? AND no_kp = ? FOR UPDATE', [acara.id, noKp]);
-        if (existing && !inactive.includes(existing.status_bayaran)) throw ralatAcara(admin ? 'Ahli ini sudah berdaftar. Buka pendaftaran sedia ada untuk mengurus sukaneka atau bayaran.' : 'Anda sudah mendaftar. Buka pendaftaran untuk meneruskan bayaran.', 409);
+        if (!admin) semakKunciAhli(existing);
+        if (existing && !inactive.includes(existing.status_bayaran)) throw ralatAcara(admin ? 'Ahli ini sudah berdaftar. Buka pendaftaran sedia ada untuk menyemak penyertaan atau bayaran.' : 'Anda sudah mendaftar. Buka pendaftaran untuk meneruskan bayaran.', 409);
         const [[count]] = await conn.query(`SELECT COALESCE(SUM(bilangan_orang),0) AS jumlah FROM penyertaan_acara WHERE acara_id = ? AND ${STATUS_AKTIF_SQL}`, [acara.id]);
         if (acara.had_peserta !== null && Number(count.jumlah) + data.bilangan > Number(acara.had_peserta)) throw ralatAcara(`Baki tempat hanya ${Math.max(0, Number(acara.had_peserta) - Number(count.jumlah))} orang.`);
         const paid = acara.kaedah_bayaran !== 'PERCUMA';
@@ -59,6 +61,7 @@ export function createAcaraRegistrationService({ db, ready, membershipPaid, gate
             acara_id: acara.id, no_kp: noKp, sumber_pendaftaran: admin ? 'ADMIN' : 'APPS', didaftar_oleh: actor?.no_kp || null, kategori: data.sukan.length ? data.sukan.join(', ') : 'Penyertaan umum',
             catatan: data.catatan, sukan_dipilih: JSON.stringify(data.sukan), jantina: data.jantina, bilangan_orang: data.bilangan,
             peserta_json: JSON.stringify(data.peserta), kaedah_bayaran_snapshot: acara.kaedah_bayaran,
+            kunci_penyertaan: Number(acara.kunci_penyertaan) || Number(existing?.kunci_penyertaan) || 0,
             harga_seorang: data.harga, jumlah_bayaran: data.jumlah,
             status_bayaran: paid ? 'MENUNGGU_BAYARAN' : 'PERCUMA', tamat_bayaran: deadline,
             resit_file: null, resit_mime: null, sebab_tolak: null, rujukan_bayaran: null, tarikh_bayaran: null,
@@ -169,6 +172,7 @@ export function createAcaraRegistrationService({ db, ready, membershipPaid, gate
         await conn.query('SELECT id FROM acara WHERE id = ? FOR UPDATE', [acaraId]);
         const [[p]] = await conn.query('SELECT * FROM penyertaan_acara WHERE acara_id = ? AND no_kp = ? FOR UPDATE', [acaraId, noKp]);
         if (!p) throw ralatAcara('Pendaftaran tidak dijumpai.', 404);
+        semakKunciAhli(p);
         if (p.resit_file || p.status_bayaran === 'DISAHKAN') throw ralatAcara('Bayaran atau resit telah direkodkan. Hubungi urusetia untuk pembatalan.', 409);
         const [[bill]] = await conn.query('SELECT id FROM acara_bil_fpx WHERE penyertaan_id = ? LIMIT 1', [p.id]);
         if (bill) throw ralatAcara('Bil FPX telah dijana. Sila semak bayaran dan hubungi urusetia untuk pembatalan.', 409);

@@ -11,6 +11,7 @@ export const acaraColumns = {
     benarkan_pelbagai_sukan: 'TINYINT(1) NOT NULL DEFAULT 0',
     had_peserta: 'INT NULL',
     kategori_acara: 'VARCHAR(30) NULL',
+    kunci_penyertaan: 'TINYINT(1) NOT NULL DEFAULT 0',
     nama_urusetia: 'VARCHAR(150) NULL',
     senarai_aktiviti: 'TEXT NULL',
     pakej_peserta: 'TEXT NULL',

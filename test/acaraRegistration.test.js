@@ -158,6 +158,39 @@ test('penyertaan percuma tidak mewujudkan lejar dan boleh dibatalkan; FPX tidak 
     await assert.rejects(fpx.service.cancel(1, '1231'), { status: 409 });
 });
 const urusetia = { no_kp: 'admin-1', role: 'Admin' };
+test('pengesahan menutup pendaftaran baharu, pembatalan dan daftar semula oleh ahli', async () => {
+    const { service, state } = harness({kategori_acara:'HARI_KELUARGA',kaedah_bayaran:'PERCUMA',kunci_penyertaan:1});
+    await assert.rejects(service.register('1231',{...body(),kunci_penyertaan:0}),{status:403});
+    const p = await service.registerAdmin(urusetia,{...body(),no_kp:'1231',kunci_penyertaan:0});
+    assert.equal(p.kunci_penyertaan,1);
+    assert.equal((await service.details(1,'1231')).kunci_penyertaan,1);
+    await assert.rejects(service.cancel(1,'1231'),{status:403});
+    assert.equal(state.rows[0].status_bayaran,'PERCUMA');
+    state.acara.kunci_penyertaan=0;
+    state.rows[0].status_bayaran='TAMAT_TEMPOH';
+    await assert.rejects(service.register('1231',body()),{status:403});
+});
+
+test('kunci maklumat peserta tidak menyekat penjanaan bil bayaran', async () => {
+    const {service,state} = harness({kategori_acara:'HARI_KELUARGA',kaedah_bayaran:'TOYYIBPAY_FPX'});
+    const p = await service.register('1231',body());
+    state.rows[0].kunci_penyertaan=1;
+    await service.createBill(p.id,'1231');
+    assert.equal(state.billCalls,1);
+    assert.equal(state.rows[0].kunci_penyertaan,1);
+});
+test('sukan ialah pendaftaran individu walaupun ahli memilih beberapa sukan', async () => {
+    const sport = { jenis_acara:'SUKAN', kategori_acara:'SUKAN', senarai_sukan:['Futsal','Badminton'], benarkan_pelbagai_sukan:1, kaedah_bayaran:'PERCUMA' };
+    const payload = { ...body(), no_kp:'1231', sukan_dipilih:sport.senarai_sukan };
+    await assert.rejects(harness(sport).service.register('1231',payload), /seorang ahli/);
+    await assert.rejects(harness(sport).service.registerAdmin(urusetia,payload), /seorang ahli/);
+    payload.peserta = [{saiz_baju:'Kids 24'}];
+    await assert.rejects(harness(sport).service.register('1231',payload), /jersi standard/);
+    payload.peserta = [{saiz_baju:'XL'}];
+    const result = await harness(sport).service.register('1231',payload);
+    assert.equal(result.bilangan_orang,1);
+    assert.deepEqual(JSON.parse(result.sukan_dipilih),sport.senarai_sukan);
+});
 test('Hari Keluarga memerlukan saiz sah bagi semua orang termasuk jika tetapan lama dimatikan', async () => {
     const family = { kategori_acara:'HARI_KELUARGA', perlu_saiz_baju:0, kaedah_bayaran:'PERCUMA' };
     const payload = { ...body(), no_kp:'1231' };

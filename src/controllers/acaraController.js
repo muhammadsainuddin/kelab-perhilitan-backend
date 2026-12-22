@@ -100,7 +100,7 @@ export const senaraiAcaraAktif = async (req, res) => {
 
         const data = acara.map(a => ({
             ...a,
-            pendaftaran_ditutup: a.status !== 'AKTIF' || !!((a.tarikh_tamat || a.tarikh_acara) && (a.tarikh_tamat || a.tarikh_acara) < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)) || !!(a.tarikh_tutup && a.tarikh_tutup < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)),
+            pendaftaran_ditutup: !!Number(a.kunci_penyertaan) || a.status !== 'AKTIF' || !!((a.tarikh_tamat || a.tarikh_acara) && (a.tarikh_tamat || a.tarikh_acara) < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)) || !!(a.tarikh_tutup && a.tarikh_tutup < new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)),
             jumlah_pendaftaran: Number(a.jumlah_pendaftaran),
             jumlah_orang: Number(a.jumlah_orang),
             jumlah_peserta: Number(a.jumlah_orang), // alias keserasian paparan lama
@@ -387,7 +387,15 @@ export const kemaskiniBilanganOrang = async (req, res) => {
         await conn.beginTransaction();
         const [[managed]] = await conn.query('SELECT acara_id, peserta_json, kaedah_bayaran_snapshot FROM penyertaan_acara WHERE id = ?', [id]);
         if (managed && (managed.peserta_json || managed.kaedah_bayaran_snapshot !== 'PERCUMA')) return res.status(409).json({ success: false, message: 'Bilangan peserta dikunci bersama maklumat peserta dan jumlah bayaran.' });
-        if (managed) await conn.query('SELECT id FROM acara WHERE id = ? FOR UPDATE', [managed.acara_id]);
+        if (managed) {
+            const [[acara]] = await conn.query('SELECT id, kategori_acara, jenis_acara FROM acara WHERE id = ? FOR UPDATE', [managed.acara_id]);
+            if ((acara?.kategori_acara || acara?.jenis_acara) === 'SUKAN' && bilanganOrang !== 1) {
+                return res.status(400).json({ success:false, message:'Pendaftaran sukan hanya untuk seorang ahli.' });
+            }
+            if (acara?.kategori_acara === 'HARI_KELUARGA') {
+                return res.status(409).json({ success:false, message:'Daftarkan setiap peserta bersama saiz baju.' });
+            }
+        }
         const [[rekod]] = await conn.query(`
             SELECT p.id, p.acara_id, a.had_peserta,
                    COALESCE(SUM(CASE WHEN lain.id <> p.id THEN GREATEST(COALESCE(lain.bilangan_orang, 1), 1) ELSE 0 END), 0) AS jumlah_orang_lain
@@ -479,7 +487,8 @@ export const analisisAcara = async (req, res) => {
         };
 
         const senaraiSukan = safeArr(acara.senarai_sukan);
-        const saizCount = new Map(saizBajuAcara.map(size => [size, 0]));
+        const sukanIndividu = (acara.kategori_acara || acara.jenis_acara) === 'SUKAN';
+        const saizCount = new Map(saizBajuAcara.filter(s => !sukanIndividu || !s.startsWith('Kids ')).map(size => [size, 0]));
         const perSukan = {};
         senaraiSukan.forEach(s => {
             perSukan[s] = { sukan: s, jumlah: 0, pegawai: 0, sokongan: 0, peserta: [] };

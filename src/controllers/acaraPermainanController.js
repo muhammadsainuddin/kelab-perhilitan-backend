@@ -11,6 +11,19 @@ export const simpanPermainan = acaraHandler(async (req, res) => res.json({ succe
 export const padamPermainan = acaraHandler(async (req, res) => { await permainan.remove(id(req.params.acaraId), id(req.params.id)); res.json({ success: true }); });
 export const sertaiPermainan = acaraHandler(async (req, res) => { await permainan.enroll(id(req.params.acaraId), id(req.params.id), req.user.no_kp, req.body || {}, admin(req)); res.json({ success: true }); });
 export const umurPesertaPermainan = acaraHandler(async (req, res) => { await permainan.ages(id(req.params.acaraId), req.user.no_kp, req.body || {}, admin(req)); res.json({ success: true }); });
+export const kunciPenyertaan = acaraHandler(async (req, res) => {
+    const { acaraId, pendaftaranId } = req.params;
+    await permainan.setLock(id(acaraId), pendaftaranId === undefined ? null : id(pendaftaranId), req.body?.kunci);
+    res.json({ success:true });
+});
+export const butiranPesertaSaya = acaraHandler(async (req, res) => {
+    await permainan.updateMyParticipant(id(req.params.acaraId), id(req.params.pendaftaranId), req.user.no_kp, req.body || {});
+    res.json({ success: true });
+});
+export const aktivitiPesertaAcara = acaraHandler(async (req, res) => {
+    await permainan.updateParticipant(id(req.params.acaraId), id(req.params.pendaftaranId), req.body || {});
+    res.json({ success: true });
+});
 export const saizPesertaAcara = acaraHandler(async (req, res) => {
     await permainan.updateSize(id(req.params.acaraId), id(req.params.pendaftaranId), req.body || {});
     res.json({ success: true });

@@ -512,8 +512,18 @@ export const senaraiSemuaAhli = async (req, res) => {
         const [ahli] = await db.query(query);
         res.status(200).json({ success: true, data: ahli });
     } catch (error) {
-        console.error("Ralat Senarai Ahli:", error);
-        res.status(500).json({ success: false, message: "Gagal menarik senarai ahli." });
+        console.error("Ralat Senarai Ahli:", error.code, error.sqlMessage || error.message);
+        const code = /^(?:ER_[A-Z0-9_]+|ECONNREFUSED|ECONNRESET|ETIMEDOUT|PROTOCOL_CONNECTION_LOST)$/.test(error.code)
+            ? error.code : 'SENARAI_AHLI_GAGAL';
+        // Simpan petunjuk skema dalam log dalaman sahaja, tanpa SQL atau nilai ahli.
+        const field = code === 'ER_BAD_FIELD_ERROR'
+            ? error.sqlMessage?.match(/^Unknown column '((?:u|p|sb|yuran_manual)\.[a-z_]+)'/i)?.[1]
+            : undefined;
+        const table = code === 'ER_NO_SUCH_TABLE'
+            ? error.sqlMessage?.match(/^Table '(?:[^']+\.)?(users|penempatan|sejarah_bayaran|transaksi_kewangan)'/i)?.[1]
+            : undefined;
+        res.locals.ahliError = { code, errno: error.errno, field, table };
+        res.status(500).json({ success: false, code, message: "Gagal menarik senarai ahli." });
     }
 };
 

@@ -27,6 +27,8 @@ import { maintenanceGuard, bacaStatusMaintenance } from './middleware/maintenanc
 import eventBus from './utils/eventEmitter.js';
 import { requestLogger, errorLogger } from './middleware/logMiddleware.js';
 import { segerakSemuaPending } from './utils/paymentSync.js';
+import { ensurePermainanSchema } from './utils/acaraPermainanRuntime.js';
+import { ensureAhliSchema, ensureColumns } from './utils/schema.js';
 import db from './config/db.js';
 
 // Tambah kolum baru jika belum wujud (safe — tidak akan overwrite data sedia ada)
@@ -39,8 +41,6 @@ const runMigrations = async () => {
         `ALTER TABLE bantuan_kebajikan ADD COLUMN IF NOT EXISTS tarikh_keputusan DATETIME DEFAULT NULL`,
         `ALTER TABLE bantuan_kebajikan ADD COLUMN IF NOT EXISTS resit_pembayaran VARCHAR(255) DEFAULT NULL`,
         `ALTER TABLE bantuan_kebajikan ADD COLUMN IF NOT EXISTS tarikh_bayaran DATETIME DEFAULT NULL`,
-        `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_paid_override TINYINT(1) DEFAULT NULL`,
-        `ALTER TABLE acara ADD COLUMN IF NOT EXISTS link_google_form VARCHAR(500) DEFAULT NULL`,
     ];
     for (const sql of migrations) {
         try { await db.query(sql); } catch (e) { /* kolum mungkin sudah wujud */ }
@@ -156,15 +156,24 @@ app.use('/api/sokongan', sokonganRoutes);
 app.use(errorLogger);
 
 const PORT = process.env.PORT || 5002;
-// Bil lama meliputi satu sesi penuh. Pastikan kolum tersedia sebelum semakan status ahli.
-const [kolumTempoh] = await db.query("SHOW COLUMNS FROM sejarah_bayaran LIKE 'tempoh_bulan'");
-if (!kolumTempoh.length) {
-    try {
-        await db.query('ALTER TABLE sejarah_bayaran ADD COLUMN tempoh_bulan TINYINT UNSIGNED NOT NULL DEFAULT 12');
-    } catch (error) {
-        if (error.code !== 'ER_DUP_FIELDNAME') throw error;
-    }
+// Bil lama meliputi satu sesi penuh. Kolum ini wajib untuk menjana bil FPX.
+await ensureColumns(db, 'sejarah_bayaran', { tempoh_bulan: 'TINYINT UNSIGNED NOT NULL DEFAULT 12' });
+try {
+    await ensureAhliSchema(db);
+    console.log('[Migration] Kolum ahli dan yuran tersedia.');
+} catch (error) {
+    // Kekalkan akses ke modul lain jika akaun hosting tidak dibenarkan mengubah jadual ahli.
+    console.error('[Migration] Migrasi ahli gagal:', error.code, error.sqlMessage || error.message);
 }
+// Migrasi permainan turut menyediakan acara, penyertaan dan bil FPX sebelum API dibuka.
+try {
+    await ensurePermainanSchema();
+    console.log('[Migration] Acara, penyertaan, bil FPX dan aktiviti permainan tersedia.');
+} catch (error) {
+    console.error('[Migration] Migrasi acara gagal:', error.code || error.name);
+    throw error;
+}
+
 app.listen(PORT, async () => {
     console.log(`Kelab PERHILITAN sedang berjalan di port ${PORT}`);
     await runMigrations();

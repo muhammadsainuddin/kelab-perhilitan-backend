@@ -1,13 +1,4 @@
-// Semak dahulu supaya database yang sudah dimigrasi tidak memerlukan ALTER pada setiap restart.
-export async function ensureAcaraColumns(db, table, columns) {
-    const [rows] = await db.query(`SHOW COLUMNS FROM \`${table}\``);
-    const existing = new Set(rows.map(row => row.Field));
-    for (const [name, type] of Object.entries(columns)) {
-        if (existing.has(name)) continue;
-        try { await db.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${name}\` ${type}`); }
-        catch (error) { if (error.code !== 'ER_DUP_FIELDNAME') throw error; }
-    }
-}
+export { ensureColumns as ensureAcaraColumns } from './schema.js';
 
 export function acaraSaveError(error) {
     if (error.status === 400) return { status: 400, message: error.message };

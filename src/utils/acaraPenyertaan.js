@@ -2,11 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { ensureAcaraColumns } from './acaraMigration.js';
 import { saizBajuAcara } from './acaraConfig.js';
 export { saizBajuAcara };
+export const hubunganPeserta = ['Ahli','Pasangan','Anak','Tetamu'];
 
 export const STATUS_AKTIF_SQL = "status_bayaran NOT IN ('BATAL','TAMAT_TEMPOH')";
 // Klien lama masih boleh mendaftar untuk acara selain Hari Keluarga.
 const saizLama = ['2XS','XXL','6XL','2','4','6','8','10','12','14','16'];
 export const ralatAcara = (message, status = 400) => Object.assign(new Error(message), { status });
+// Semak selepas SELECT ... FOR UPDATE supaya kebenaran lama tidak boleh digunakan selepas pengesahan.
+export function semakKunciAhli(rekod) {
+    if (Number(rekod?.kunci_penyertaan))
+        throw ralatAcara('Penyertaan telah disahkan dan dikunci oleh admin. Hubungi urus setia untuk membenarkan perubahan.', 403);
+}
 export const hariMalaysia = (now = new Date()) => new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
 export const parseArrayAcara = value => {
     if (Array.isArray(value)) return value;
@@ -16,14 +22,16 @@ export function validatePendaftaran(acara, body, user) {
     const peserta = body.peserta;
     if (!Array.isArray(peserta) || peserta.length < 1 || peserta.length > 100) throw ralatAcara('Isi maklumat 1 hingga 100 peserta.');
     if (typeof user.nama_pegawai !== 'string' || !user.nama_pegawai.trim()) throw ralatAcara('Nama dalam profil ahli belum lengkap. Sila kemas kini profil sebelum mendaftar.', 409);
+    const kategori = acara.kategori_acara || acara.jenis_acara;
+    const sukanIndividu = kategori === 'SUKAN';
+    const keluarga = kategori === 'HARI_KELUARGA';
     const cleaned = peserta.map((participant, index) => {
         if (!participant || typeof participant !== 'object' || Array.isArray(participant)) throw ralatAcara('Maklumat peserta tidak sah.');
         // Peserta pertama sentiasa ahli yang disahkan melalui sesi, bukan nama daripada klien.
         const p = index === 0 ? { ...participant, nama: user.nama_pegawai, hubungan: 'Ahli' } : participant;
         if (!p || typeof p.nama !== 'string' || !p.nama.trim() || p.nama.trim().length > 150) throw ralatAcara('Nama setiap peserta wajib diisi (maksimum 150 aksara).');
-        if (!['Ahli','Pasangan','Anak','Tetamu'].includes(p.hubungan)) throw ralatAcara('Pilih hubungan setiap peserta.');
-        const keluarga = acara.kategori_acara === 'HARI_KELUARGA';
-        if (p.saiz_baju && !saizBajuAcara.includes(p.saiz_baju) && (keluarga || !saizLama.includes(p.saiz_baju))) throw ralatAcara('Saiz tshirt tidak sah. Pilih saiz daripada senarai.');
+        if (!hubunganPeserta.includes(p.hubungan)) throw ralatAcara('Pilih hubungan setiap peserta.');
+        if (p.saiz_baju && !saizBajuAcara.includes(p.saiz_baju) && (keluarga || sukanIndividu || !saizLama.includes(p.saiz_baju))) throw ralatAcara('Saiz tshirt tidak sah. Pilih saiz daripada senarai.');
         if ((keluarga || Number(acara.perlu_saiz_baju)) && !p.saiz_baju) throw ralatAcara('Saiz tshirt wajib diisi untuk setiap peserta.');
         if (p.umur != null && p.umur !== '' && (!['number','string'].includes(typeof p.umur) || (typeof p.umur === 'string' && !p.umur.trim()) || !Number.isInteger(Number(p.umur)) || Number(p.umur) < 0 || Number(p.umur) > 120)) throw ralatAcara('Umur peserta mesti antara 0 hingga 120 tahun.');
         return { id: randomUUID(), nama: p.nama.trim(), hubungan: p.hubungan, saiz_baju: p.saiz_baju || null, umur: p.umur == null || p.umur === '' ? null : Number(p.umur) };
@@ -32,10 +40,12 @@ export function validatePendaftaran(acara, body, user) {
     if (!Array.isArray(sukan) || sukan.some(s => typeof s !== 'string')) throw ralatAcara('Pilihan sukan tidak sah.');
     const allowed = parseArrayAcara(acara.senarai_sukan);
     const selected = [...new Set(sukan)];
-    if (acara.jenis_acara === 'SUKAN' && allowed.length) {
+    if (sukanIndividu && allowed.length) {
         if (!selected.length || selected.some(s => !allowed.includes(s))) throw ralatAcara('Pilih sukan daripada senarai acara.');
         if (!Number(acara.benarkan_pelbagai_sukan) && selected.length > 1) throw ralatAcara('Acara ini membenarkan satu sukan sahaja.');
     } else if (selected.length) throw ralatAcara('Acara ini tidak menerima pilihan sukan.');
+    if (sukanIndividu && cleaned.length !== 1) throw ralatAcara('Pendaftaran sukan hanya untuk seorang ahli pada satu masa.');
+    if (sukanIndividu && cleaned[0].saiz_baju?.startsWith('Kids ')) throw ralatAcara('Pilih saiz jersi standard untuk acara sukan.');
     const jantina = user.jantina || (Number(String(user.no_kp).replace(/\D/g, '').slice(-1)) % 2 ? 'Lelaki' : 'Perempuan');
     if (acara.kategori_jantina && acara.kategori_jantina !== 'Semua' && acara.kategori_jantina !== jantina) throw ralatAcara(`Acara ini hanya untuk pendaftar ${acara.kategori_jantina}.`, 403);
     if (body.catatan != null && (typeof body.catatan !== 'string' || body.catatan.length > 2000)) throw ralatAcara('Nota maksimum 2000 aksara.');
@@ -51,6 +61,7 @@ export function createPenyertaanSchema(db, readyAcara) {
     return () => pending ||= (async () => {
         await readyAcara();
         const columns = {
+            kunci_penyertaan: 'TINYINT(1) NOT NULL DEFAULT 0',
             bilangan_orang: 'INT NOT NULL DEFAULT 1', jantina: "ENUM('Lelaki','Perempuan') NULL",
             sumber_pendaftaran: "VARCHAR(10) NOT NULL DEFAULT 'APPS'", didaftar_oleh: 'VARCHAR(30) NULL',
             peserta_json: 'LONGTEXT NULL', kaedah_bayaran_snapshot: "VARCHAR(20) NOT NULL DEFAULT 'PERCUMA'",
