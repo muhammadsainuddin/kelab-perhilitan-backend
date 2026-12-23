@@ -1,3 +1,4 @@
+import { chipSedia } from '../utils/chip.js';
 import db from '../config/db.js';
 import { invalidateMaintenanceCache } from '../middleware/maintenanceMiddleware.js';
 
@@ -22,6 +23,8 @@ import { invalidateMaintenanceCache } from '../middleware/maintenanceMiddleware.
             ['modul_bantuan',    1, 'Bantuan Kebajikan'],
             ['modul_acara',      1, 'Acara & Aktiviti'],
             ['toyyibpay_enabled', 1, 'Pembayaran ToyyibPay'],
+            ['manual_enabled', 0, 'Pindahan manual yuran ahli'],
+            ['chip_enabled', 0, 'Pembayaran CHIP untuk yuran ahli'],
             ['maintenance_mode', 0, 'Mod Penyelenggaraan'],
         ];
         for (const [kunci, nilai, label] of defaults) {
@@ -46,7 +49,9 @@ export const ambilTetapan = async (req, res) => {
         const [rows] = await db.query(
             'SELECT kunci, nilai, label FROM tetapan_sistem ORDER BY kunci'
         );
-        res.json({ ok: true, data: rows });
+        const sedia = chipSedia();
+        for (const row of rows) if (row.kunci === 'chip_enabled' && !sedia) row.nilai = 0;
+        res.set('Cache-Control', 'private, no-store').json({ ok: true, data: rows, chip_sedia: sedia });
     } catch (e) {
         res.status(500).json({ ok: false, mesej: 'Ralat server' });
     }
@@ -55,6 +60,9 @@ export const ambilTetapan = async (req, res) => {
 export const kemaskiniTetapan = async (req, res) => {
     const { kunci } = req.params;
     const nilai = Number(req.body.nilai);
+    if (kunci === 'chip_enabled' && nilai === 1 && !chipSedia()) {
+        return res.status(409).json({ ok: false, mesej: 'Lengkapkan konfigurasi CHIP dan URL HTTPS pada pelayan dahulu.' });
+    }
     if (![0, 1].includes(nilai)) {
         return res.status(400).json({ ok: false, mesej: 'Nilai tidak sah. Gunakan 0 atau 1.' });
     }

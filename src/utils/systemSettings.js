@@ -21,3 +21,6 @@ export const responsToyyibPayDitutup = (res) => res.status(503).json({
     code: 'TOYYIBPAY_DISABLED',
     message: 'ToyyibPay ditutup sementara. Sila cuba semula kemudian atau gunakan kaedah bayaran lain.',
 });
+
+export const chipAktif = () => tetapanSistemAktif('chip_enabled', false);
+export const manualAktif = () => tetapanSistemAktif('manual_enabled', false);

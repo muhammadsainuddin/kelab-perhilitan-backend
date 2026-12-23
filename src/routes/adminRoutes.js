@@ -1,3 +1,4 @@
+import { senaraiManual, lihatManual, semakManual } from '../controllers/yuranManualController.js';
 import express from 'express';
 import hebahanRoutes from './hebahanRoutes.js';
 import {
@@ -15,6 +16,7 @@ import {
     kemaskiniProfilAhli,
     getBelumDaftar,
     daftarAhliManual,
+    janaNoAhliIndividu,
     janaNoAhliBiroPukal,
     janaSemulaNoBiroPukal,
     senaraiSemuaStaff,
@@ -25,6 +27,7 @@ import {
     kemaskiniTetapanAkunSendiri,
     getStatistikTunggakan,
     getAllResitBayaran,
+    imbasBilFPX,
     getDirektoriBersepadu,
     getAcaraAhli,
     getProfilAhliLengkap,
@@ -80,6 +83,7 @@ router.get('/belum-daftar', getBelumDaftar);
 router.put('/kemaskini-ahli/:no_kp', kemaskiniAhli);
 router.put('/kemaskini-profil-ahli/:no_kp', kemaskiniProfilAhli);
 router.post('/daftar-ahli', daftarAhliManual);
+router.post('/jana-no-ahli', requireRole(['Admin', 'Super Admin']), janaNoAhliIndividu);
 router.post('/jana-no-ahli-biro', janaNoAhliBiroPukal);
 router.post('/jana-semula-no-ahli-biro', janaSemulaNoBiroPukal);
 
@@ -92,7 +96,11 @@ router.post('/tambah-staff-pukal', tambahStaffBulk);
 // ------------------------------------------
 // RESIT PEMBAYARAN
 // ------------------------------------------
+router.get('/yuran-manual', senaraiManual);
+router.get('/yuran-manual/:id/resit', lihatManual);
+router.post('/yuran-manual/:id/semak', semakManual);
 router.get('/sejarah-bayaran', getAllResitBayaran);
+router.post('/imbas-bil-fpx', imbasBilFPX);
 
 // Resit Biro Angkasa (berasingan dari FPX)
 router.post('/resit-biro-angkasa/jana',       janaResitBiroAngkasa);

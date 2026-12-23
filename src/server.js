@@ -174,15 +174,20 @@ try {
     throw error;
 }
 
+// Salinan data produksi di localhost boleh mengandungi kempen dan bil aktif.
+const tugasAutomatik = process.env.DISABLE_BACKGROUND_JOBS !== 'true';
 app.listen(PORT, async () => {
     console.log(`Kelab PERHILITAN sedang berjalan di port ${PORT}`);
     await runMigrations();
-    mulaHebahan();
+    if (tugasAutomatik) mulaHebahan();
+    else console.log('[Local] Hebahan dan penyegerakan FPX automatik dimatikan.');
 });
 
 // Penyegerakan berkala status bil PENDING (yuran + kedai) dengan ToyyibPay.
 // Bertindak sebagai jaring keselamatan jika webhook gagal sampai, tanpa melambatkan permintaan API.
-const SYNC_INTERVAL_MS = 3 * 60 * 1000; // setiap 3 minit
-setInterval(() => {
-    segerakSemuaPending().catch(e => console.error('[SYNC] Ralat tugas berkala:', e.message));
-}, SYNC_INTERVAL_MS);
+if (tugasAutomatik) {
+    const SYNC_INTERVAL_MS = 3 * 60 * 1000; // setiap 3 minit
+    setInterval(() => {
+        segerakSemuaPending().catch(e => console.error('[SYNC] Ralat tugas berkala:', e.message));
+    }, SYNC_INTERVAL_MS);
+}

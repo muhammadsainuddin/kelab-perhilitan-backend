@@ -1,57 +1,43 @@
+import { bacaChip } from './chip.js';
 import db from '../config/db.js';
-import { janaNoAhliBaru } from './keahlianHelper.js';
+import { transaksiAhli } from './nomborAhli.js';
+import { bacaBil, simpanStatusBil } from './semakanBil.js';
 import { semakTransaksiBil } from './toyyibpay.js';
 import { janaNoResitManual } from '../controllers/resitController.js';
 import { registration, ensurePenyertaanSchema } from './acaraRuntime.js';
 
 // ============================================================
-// Modul pusat pemprosesan bayaran ToyyibPay.
+// Modul pusat pemprosesan bayaran ToyyibPay dan CHIP.
 // Semua tempat (webhook, semakan manual, sync berkala) guna fungsi
 // yang sama di sini supaya logik tidak berulang & konsisten.
 // ============================================================
 
 // ── Proses YURAN berjaya: beri no ahli (jika perlu), kemaskini status, rekod buku tunai ──
-export const prosesYuranBerjaya = async (billcode) => {
-    const [bayaran] = await db.query('SELECT no_kp, status, amaun, keterangan FROM sejarah_bayaran WHERE billCode = ?', [billcode]);
-    if (bayaran.length === 0 || bayaran[0].status !== 'PENDING') return; // hanya proses bil PENDING — elak proses berganda
+const bolehSahkan = row => row.status === 'PENDING' ||
+    (row.status === 'GAGAL' && row.status_bil === 'TIDAK_AKTIF');
 
-    const { no_kp, amaun, keterangan } = bayaran[0];
-    const [ahli] = await db.query('SELECT no_ahli FROM users WHERE no_kp = ?', [no_kp]);
-
-    // Beri nombor ahli secara automatik untuk ahli manual yang berjaya bayar
-    if (ahli.length > 0) {
-        const noAhliSedia = ahli[0].no_ahli;
-        if (!noAhliSedia || String(noAhliSedia).trim() === '') {
-            const noAhliBaru = await janaNoAhliBaru();
-            await db.query('UPDATE users SET no_ahli = ? WHERE no_kp = ?', [noAhliBaru, no_kp]);
-        }
-    }
-
-    await db.query('UPDATE sejarah_bayaran SET status = "BERJAYA" WHERE billCode = ?', [billcode]);
-
-    try { await janaNoResitManual(billcode); } catch (e) {
-        console.error('[RESIT] Gagal jana no_resit manual:', e.message);
-    }
-
-    try {
-        await db.query(`
-            INSERT INTO transaksi_kewangan (jenis_aliran, kategori, amaun, rujukan, nota, no_kp_pihak)
-            VALUES ('MASUK', 'YURAN_FPX', ?, ?, ?, ?)
-        `, [amaun, billcode, keterangan || 'Bayaran Yuran Kelab Tahunan', no_kp]);
-    } catch (e) {
-        console.error('[YURAN] Gagal rekod transaksi kewangan:', e.message);
-    }
-
-    // Rekod caj ToyyibPay RM1.00 secara automatik sebagai perbelanjaan operasi FPX
-    try {
-        await db.query(`
-            INSERT INTO transaksi_kewangan (jenis_aliran, kategori, amaun, rujukan, nota)
-            VALUES ('KELUAR', 'KOS_OPERASI_FPX', 1.00, ?, ?)
-        `, [billcode, `Caj ToyyibPay FPX — Yuran ${no_kp}`]);
-    } catch (e) {
-        console.error('[YURAN] Gagal rekod caj ToyyibPay:', e.message);
-    }
-};
+// Satu transaksi untuk status, nombor ahli, resit, kutipan dan caj.
+async function prosesYuranBerjaya(row, caj) {
+    const { no_kp, amaun, keterangan, billCode, gerbang } = row;
+    const chip = gerbang === 'CHIP';
+    await transaksiAhli(db, no_kp, async conn => {
+        const [result] = await conn.query(`UPDATE sejarah_bayaran SET status='BERJAYA', status_bil=NULL
+            WHERE id=? AND gerbang=? AND billCode=? AND amaun=? AND no_kp=?
+            AND (status='PENDING' OR (status='GAGAL' AND status_bil='TIDAK_AKTIF'))`,
+            [row.id, gerbang, billCode, amaun, no_kp]);
+        if (!result.affectedRows) return;
+        await janaNoResitManual(billCode, conn);
+        await conn.query(`INSERT INTO transaksi_kewangan
+            (jenis_aliran, kategori, amaun, rujukan, nota, no_kp_pihak)
+            VALUES ('MASUK', ?, ?, ?, ?, ?)`,
+            [chip ? 'YURAN_CHIP' : 'YURAN_FPX', amaun, billCode, keterangan || 'Yuran Kelab', no_kp]);
+        if (caj > 0) await conn.query(`INSERT INTO transaksi_kewangan
+            (jenis_aliran, kategori, amaun, rujukan, nota)
+            VALUES ('KELUAR', ?, ?, ?, ?)`,
+            [chip ? 'KOS_OPERASI_CHIP' : 'KOS_OPERASI_FPX', caj, billCode,
+                chip ? 'Caj transaksi CHIP' : 'Caj ToyyibPay FPX — Yuran ' + no_kp]);
+    });
+}
 
 // ── Proses PESANAN KEDAI berjaya: tolak stok + rekod buku tunai (transaksi atomik) ──
 export const prosesKedaiBerjaya = async (pesananId) => {
@@ -116,8 +102,27 @@ export const prosesKedaiBerjaya = async (pesananId) => {
     }
 };
 
-// ── Segerakkan SEMUA bil PENDING (yuran + kedai) dengan ToyyibPay. ──
+// ── Segerakkan SEMUA bil PENDING dengan penyedia masing-masing. ──
 //    Dipanggil secara berkala (interval) sebagai jaring keselamatan jika webhook gagal sampai.
+export async function semakYuran(billCode, noKp, gerbangDijangka) {
+    const [rows] = await db.query(
+        'SELECT id, billCode, status, status_bil, gerbang, rujukan_chip, no_kp, amaun, keterangan FROM sejarah_bayaran WHERE billCode = ?' +
+            (noKp ? ' AND no_kp = ?' : ''), noKp ? [billCode, noKp] : [billCode]
+    );
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    const { gerbang, status, status_bil } = row;
+    if (gerbangDijangka && gerbang !== gerbangDijangka) return null;
+    if (status !== 'PENDING' && (noKp || !bolehSahkan(row))) return { gerbang, status, status_bil };
+    const bil = gerbang === 'CHIP' ? await bacaChip(row) : { status_bil: await bacaBil(billCode), caj: 1 };
+    if (bil.status_bil === 'BERJAYA') await prosesYuranBerjaya(row, bil.caj);
+    else await simpanStatusBil(db, 'YURAN', billCode, bil.status_bil);
+    const [[terkini]] = await db.query('SELECT status FROM sejarah_bayaran WHERE id = ?', [row.id]);
+    const hasil = { gerbang, status: terkini.status, status_bil: bil.status_bil };
+    if (terkini.status === 'PENDING' && bil.bill_url) hasil.bill_url = bil.bill_url;
+    return hasil;
+}
+
 let syncRunning = false;
 export const segerakSemuaPending = async () => {
     if (syncRunning) return;
@@ -136,9 +141,7 @@ export const segerakSemuaPending = async () => {
         const [pendingYuran] = await db.query(`SELECT billCode FROM sejarah_bayaran WHERE status = 'PENDING'`);
         for (const item of pendingYuran) {
             try {
-                const status = await semakTransaksiBil(item.billCode);
-                if (status === 'BERJAYA') await prosesYuranBerjaya(item.billCode);
-                else if (status === 'GAGAL') await db.query('UPDATE sejarah_bayaran SET status = "GAGAL" WHERE billCode = ?', [item.billCode]);
+                await semakYuran(item.billCode);
             } catch (e) {}
         }
     } catch (e) { console.error('[SYNC] Ralat segerak yuran:', e.message); }

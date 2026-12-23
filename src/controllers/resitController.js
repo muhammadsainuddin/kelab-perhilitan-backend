@@ -6,11 +6,11 @@ import db from '../config/db.js';
 // YR-YYYYMM-NNNNN  →  Manual / FPX   (jadual sejarah_bayaran)
 // ─────────────────────────────────────────────────────────────
 
-const janaNoResit = async (prefix, yyyymm) => {
+const janaNoResit = async (prefix, yyyymm, conn = db) => {
     const header = `${prefix}-${yyyymm}-`;
     const jadual = prefix === 'BA' ? 'resit_biro_angkasa' : 'sejarah_bayaran';
-    const [[{ cnt }]] = await db.query(
-        `SELECT COUNT(*) AS cnt FROM ${jadual} WHERE no_resit LIKE ?`,
+    const [[{ cnt }]] = await conn.query(
+        `SELECT COALESCE(MAX(CAST(RIGHT(no_resit, 5) AS UNSIGNED)), 0) AS cnt FROM ${jadual} WHERE no_resit LIKE ?`,
         [`${header}%`]
     );
     return `${header}${String(Number(cnt) + 1).padStart(5, '0')}`;
@@ -250,10 +250,10 @@ export const detailResitBiro = async (req, res) => {
 // UTILITI LUARAN: Jana no_resit untuk sejarah_bayaran (FPX)
 // Dipanggil dari paymentSync.js apabila bayaran BERJAYA
 // ─────────────────────────────────────────────────────────────
-export const janaNoResitManual = async (billCode) => {
+export const janaNoResitManual = async (billCode, conn = db) => {
     const now    = new Date();
     const yyyymm = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const noResit = await janaNoResit('YR', yyyymm);
-    await db.query('UPDATE sejarah_bayaran SET no_resit = ? WHERE billCode = ?', [noResit, billCode]);
+    const noResit = await janaNoResit('YR', yyyymm, conn);
+    await conn.query('UPDATE sejarah_bayaran SET no_resit = ? WHERE billCode = ?', [noResit, billCode]);
     return noResit;
 };

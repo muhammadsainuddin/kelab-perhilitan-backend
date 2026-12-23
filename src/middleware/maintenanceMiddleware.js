@@ -24,7 +24,7 @@ const LALUAN_BEBAS = ['/api/auth', '/api/public'];
 const PERANAN_ADMIN = ['Admin', 'Super Admin'];
 
 export const maintenanceGuard = async (req, res, next) => {
-    if (req.path === '/api/acara/fpx/callback' && req.method === 'POST') return next();
+    if (['/api/acara/fpx/callback', '/api/bayaran/chip/callback'].includes(req.path) && req.method === 'POST') return next();
     if (LALUAN_BEBAS.some(p => req.path.startsWith(p))) return next();
 
     const aktif = await bacaStatusMaintenance();

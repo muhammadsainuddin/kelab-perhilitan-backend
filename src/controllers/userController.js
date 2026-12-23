@@ -1,6 +1,6 @@
 import db from '../config/db.js';
 import bcrypt from 'bcryptjs';
-import { bulanFPXSQL, manualYuranSQL, statusYuranSQL } from '../utils/yuranStatus.js';
+import { liputanSQL, senaraiBulan, statusYuranSQL, pilihanSukuFPX, tahunYuranSemasa } from '../utils/yuranStatus.js';
 import sendEmail from '../utils/sendEmail.js';
 import { KELAB } from '../config/kelab.js';
 import { renderEmail } from '../utils/emailTemplate.js';
@@ -27,7 +27,7 @@ export const getMyProfile = async (req, res) => {
                 u.yuran_kelab_bulanan,
                 ${statusYuranSQL()} AS is_paid,
                 CASE WHEN u.jenis_potongan = 'Potongan Biro angkasa' OR u.is_paid_override = 1
-                    OR ${manualYuranSQL()} THEN 12 ELSE ${bulanFPXSQL()} END AS bulan_yuran_dibayar,
+                    THEN 4095 ELSE ${liputanSQL()} END AS liputan_yuran,
                 u.no_akaun_bank AS no_acc_bank, 
                 u.nama_bank AS bank_ahli,
                 u.nama_waris, 
@@ -57,6 +57,11 @@ export const getMyProfile = async (req, res) => {
         //  - Bayar secara manual    -> semak sejarah_bayaran tahun semasa
         const isPaid = Number(profil.is_paid) === 1;
 
+        profil.bulan_yuran = senaraiBulan(profil.liputan_yuran);
+        profil.bulan_yuran_dibayar = profil.bulan_yuran.length;
+        profil.pilihan_fpx = pilihanSukuFPX(profil.liputan_yuran);
+        profil.tahun_yuran = tahunYuranSemasa();
+        delete profil.liputan_yuran;
         profil.is_paid = isPaid;
         profil.yuran_tertunggak = !isPaid;
         profil.status_yuran = isPaid ? 'AHLI BERBAYAR' : 'YURAN TERTUNGGAK';

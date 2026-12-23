@@ -1,4 +1,5 @@
-import { validateYuranPendapatan } from '../utils/yuranStatus.js';
+import { transaksiAhli } from '../utils/nomborAhli.js';
+import { tempohYuran } from '../utils/yuranStatus.js';
 import db from '../config/db.js';
 import fs from 'fs';
 import path from 'path';
@@ -283,6 +284,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
         await db.query(`
             INSERT IGNORE INTO kategori_kewangan (kod, nama, jenis_aliran, adalah_sistem, urutan, aktif) VALUES
             ('SUMBANGAN_AHLI',   'Sumbangan Ahli',        'MASUK',  1, 4,  1),
+            ('YURAN_CHIP',       'Yuran Kelab (CHIP)',    'MASUK',  1, 5,  1),
+            ('KOS_OPERASI_CHIP', 'Kos Operasi (CHIP)',    'KELUAR', 1, 20, 1),
             ('YURAN_FPX',        'Yuran Kelab (FPX)',     'MASUK',  1, 5,  1),
             ('KOS_OPERASI_FPX',  'Kos Operasi (FPX)',     'KELUAR', 1, 20, 1),
             ('KUTIPAN_PENAJAAN', 'Kutipan Penajaan (Makswip)', 'MASUK', 1, 6, 1),
@@ -453,7 +456,7 @@ export const getSenaraiTransaksi = async (req, res) => {
             SELECT
                 t.id, t.jenis_aliran, t.kategori, t.amaun,
                 t.rujukan, t.nota, t.penerima_bayaran, t.acara_khas_id,
-                t.fail_dokumen, t.direkod_oleh,
+                t.fail_dokumen, t.direkod_oleh, t.no_kp_pihak, t.tahun_yuran, t.bulan_yuran, t.tempoh_bulan,
                 a.nama AS nama_acara_khas,
                 u.nama_pegawai AS nama_ahli,
                 dr.nama_pegawai AS nama_direkod_oleh,
@@ -1141,6 +1144,8 @@ export const getLaporanKategori = async (req, res) => {
 // 12. REKOD TRANSAKSI MANUAL (Masuk atau Keluar)
 //     POST /api/admin/kewangan/rekod
 // ==========================================
+const mesejNombor = ahli => ahli.dijana ? ` Nombor ahli ${ahli.no_ahli} dijana.` : '';
+
 export const rekodTransaksi = async (req, res) => {
     const no_kp_admin = req.user.no_kp;
     const { jenis, kategori, amaun, nota, rujukan, no_kp_pihak, penerima_bayaran, tarikh, acara_khas_id } = req.body;
@@ -1148,7 +1153,7 @@ export const rekodTransaksi = async (req, res) => {
     if (!['MASUK', 'KELUAR'].includes(jenis)) {
         return res.status(400).json({ success: false, message: 'Jenis transaksi tidak sah.' });
     }
-    if (!kategori || !amaun || parseFloat(amaun) <= 0) {
+    if (!kategori || !Number.isFinite(Number(amaun)) || Number(amaun) < 0.01) {
         return res.status(400).json({ success: false, message: 'Sila isi kategori dan amaun yang sah.' });
     }
 
@@ -1168,22 +1173,28 @@ export const rekodTransaksi = async (req, res) => {
         : null;
 
     try {
-        const tahunYuran = await validateYuranPendapatan(db, { jenis: jenis, kategori, no_kp_pihak, tarikh });
-        await db.query(`
-            INSERT INTO transaksi_kewangan
-                (jenis_aliran, kategori, amaun, rujukan, nota, no_kp_pihak, penerima_bayaran, direkod_oleh, tarikh_transaksi, acara_khas_id, fail_dokumen)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [
-            jenis, kategori, parseFloat(amaun),
-            rujukan || null, nota || null,
-            kpPihak, namaPihak, no_kp_admin,
-            tarikh || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
-            acaraId, failDokumen,
-        ]);
+        const tempoh = tempohYuran(req.body, jenis);
+        const ahli = await transaksiAhli(db, tempoh.tahun_yuran ? kpPihak : null, async (conn, info) => {
+            await conn.query(`
+                INSERT INTO transaksi_kewangan
+                    (jenis_aliran, kategori, amaun, rujukan, nota, no_kp_pihak, penerima_bayaran, direkod_oleh, tarikh_transaksi, acara_khas_id, fail_dokumen,
+                     tahun_yuran, bulan_yuran, tempoh_bulan)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `, [
+                jenis, kategori, Number(amaun),
+                rujukan || null, nota || null,
+                kpPihak, namaPihak, no_kp_admin,
+                tarikh || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
+                acaraId, failDokumen, tempoh.tahun_yuran, tempoh.bulan_yuran, tempoh.tempoh_bulan,
+            ]);
+            return info;
+        });
         return res.status(201).json({
             success: true,
-            message: tahunYuran ? `Bayaran yuran ahli untuk tahun ${tahunYuran} berjaya direkodkan.` : `Rekod ${jenis === 'MASUK' ? 'pemasukan' : 'perbelanjaan'} berjaya disimpan.`,
-            tahun_yuran: tahunYuran,
+            message: tempoh.tahun_yuran
+                ? `Yuran ${tempoh.tempoh_bulan} bulan mulai ${tempoh.bulan_yuran}/${tempoh.tahun_yuran} direkodkan.${mesejNombor(ahli)}`
+                : `Rekod ${jenis === 'MASUK' ? 'pemasukan' : 'perbelanjaan'} berjaya disimpan.`,
+            ...tempoh, ...ahli,
         });
     } catch (error) {
         console.error('[KEWANGAN] rekodTransaksi:', error.message);
@@ -1202,84 +1213,94 @@ export const kemaskiniTransaksi = async (req, res) => {
     if (!['MASUK', 'KELUAR'].includes(jenis_aliran)) {
         return res.status(400).json({ success: false, message: 'Jenis aliran tidak sah.' });
     }
-    if (!kategori || !amaun || parseFloat(amaun) <= 0) {
+    if (!kategori || !Number.isFinite(Number(amaun)) || Number(amaun) < 0.01) {
         return res.status(400).json({ success: false, message: 'Sila isi kategori dan amaun yang sah.' });
     }
 
     try {
-        const tahunYuran = await validateYuranPendapatan(db, { jenis: jenis_aliran, kategori, no_kp_pihak, tarikh });
-        // Ambil state sedia ada (untuk log perubahan + fail_dokumen)
-        const [[rekod]] = await db.query(`
-            SELECT jenis_aliran, kategori, amaun, nota, rujukan, penerima_bayaran, no_kp_pihak,
-                   DATE_FORMAT(tarikh_transaksi, '%Y-%m-%d') AS tarikh_asal, fail_dokumen
-            FROM transaksi_kewangan WHERE id = ?
-        `, [id]);
-        if (!rekod) return res.status(404).json({ success: false, message: 'Rekod tidak dijumpai.' });
+        const yuran = jenis_aliran === 'MASUK' && kategori === 'YURAN' && no_kp_pihak;
+        const hasil = await transaksiAhli(db, yuran ? no_kp_pihak : null, async (conn, info) => {
+            // Ambil state sedia ada (untuk log perubahan + fail_dokumen)
+            const [[rekod]] = await conn.query(`
+                SELECT jenis_aliran, kategori, amaun, nota, rujukan, penerima_bayaran, no_kp_pihak,
+                       DATE_FORMAT(tarikh_transaksi, '%Y-%m-%d') AS tarikh_asal, fail_dokumen,
+                       tahun_yuran, bulan_yuran, tempoh_bulan
+                FROM transaksi_kewangan WHERE id = ? FOR UPDATE
+            `, [id]);
+            if (!rekod) throw Object.assign(new Error('Rekod tidak dijumpai.'), { status: 404 });
+            const tarikhRekod = tarikh || rekod.tarikh_asal;
+            const tempoh = tempohYuran({ ...req.body, tarikh: tarikhRekod }, jenis_aliran, rekod);
 
-        let failSediaAda = [];
-        try { failSediaAda = JSON.parse(rekod.fail_dokumen || '[]'); } catch { failSediaAda = []; }
+            let failSediaAda = rekod.fail_dokumen;
+            if (typeof failSediaAda === 'string') {
+                try { failSediaAda = JSON.parse(failSediaAda); } catch { failSediaAda = []; }
+            }
+            if (!Array.isArray(failSediaAda)) failSediaAda = [];
 
-        // Padam fail yang diminta
-        const senaraiFailPadam = fail_padam ? JSON.parse(fail_padam) : [];
-        for (const failPath of senaraiFailPadam) {
-            const fullPath = path.join(__dirname, '../public', failPath);
-            fs.unlink(fullPath, () => {});
-        }
-        const failKekal = failSediaAda.filter(f => !senaraiFailPadam.includes(f));
+            const senaraiFailPadam = fail_padam ? JSON.parse(fail_padam) : [];
+            const padam = failSediaAda.filter(f => senaraiFailPadam.includes(f));
+            const failKekal = failSediaAda.filter(f => !senaraiFailPadam.includes(f));
 
-        // Tambah fail baru
-        const failBaru = (req.files || []).map(f => `/uploads/kewangan/${f.filename}`);
-        const failAkhir = [...failKekal, ...failBaru];
-        const failDokumenJson = failAkhir.length ? JSON.stringify(failAkhir) : null;
+            // Tambah fail baru
+            const failBaru = (req.files || []).map(f => `/uploads/kewangan/${f.filename}`);
+            const failAkhir = [...failKekal, ...failBaru];
+            const failDokumenJson = failAkhir.length ? JSON.stringify(failAkhir) : null;
 
-        // Untuk MASUK: no_kp_pihak (ahli) mengalahkan penerima_bayaran (teks bebas)
-        const kpPihakUpdate = no_kp_pihak || null;
-        const namaPihakUpdate = kpPihakUpdate ? null : (penerima_bayaran || null);
+            // Untuk MASUK: no_kp_pihak (ahli) mengalahkan penerima_bayaran (teks bebas)
+            const kpPihakUpdate = no_kp_pihak || null;
+            const namaPihakUpdate = kpPihakUpdate ? null : (penerima_bayaran || null);
 
-        const [result] = await db.query(`
-            UPDATE transaksi_kewangan
-            SET jenis_aliran = ?, kategori = ?, amaun = ?,
-                nota = ?, rujukan = ?, no_kp_pihak = ?, penerima_bayaran = ?,
-                tarikh_transaksi = ?, fail_dokumen = ?, acara_khas_id = ?
-            WHERE id = ?
-        `, [
-            jenis_aliran, kategori, parseFloat(amaun),
-            nota || null, rujukan || null, kpPihakUpdate, namaPihakUpdate,
-            tarikh || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
-            failDokumenJson, acara_khas_id ? parseInt(acara_khas_id) : null, id
-        ]);
+            await conn.query(`
+                UPDATE transaksi_kewangan
+                SET jenis_aliran = ?, kategori = ?, amaun = ?,
+                    nota = ?, rujukan = ?, no_kp_pihak = ?, penerima_bayaran = ?,
+                    tarikh_transaksi = ?, fail_dokumen = ?, acara_khas_id = ?,
+                    tahun_yuran = ?, bulan_yuran = ?, tempoh_bulan = ?
+                WHERE id = ?
+            `, [
+                jenis_aliran, kategori, Number(amaun),
+                nota || null, rujukan || null, kpPihakUpdate, namaPihakUpdate,
+                tarikhRekod, failDokumenJson, acara_khas_id ? parseInt(acara_khas_id) : null,
+                tempoh.tahun_yuran, tempoh.bulan_yuran, tempoh.tempoh_bulan, id
+            ]);
 
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ success: false, message: 'Rekod tidak dijumpai.' });
-        }
+            // Log perubahan — simpan sebelum & selepas
+            const sebelum = {
+                jenis_aliran:     rekod.jenis_aliran,
+                kategori:         rekod.kategori,
+                amaun:            parseFloat(rekod.amaun),
+                nota:             rekod.nota || null,
+                rujukan:          rekod.rujukan || null,
+                penerima_bayaran: rekod.penerima_bayaran || null,
+                no_kp_pihak:      rekod.no_kp_pihak || null,
+                tarikh:           rekod.tarikh_asal,
+                tahun_yuran:      rekod.tahun_yuran,
+                bulan_yuran:      rekod.bulan_yuran,
+                tempoh_bulan:     rekod.tempoh_bulan,
+            };
+            const selepas = {
+                jenis_aliran:     jenis_aliran,
+                kategori:         kategori,
+                amaun:            Number(amaun),
+                nota:             nota || null,
+                rujukan:          rujukan || null,
+                penerima_bayaran: namaPihakUpdate,
+                no_kp_pihak:      kpPihakUpdate,
+                tarikh:           tarikhRekod,
+                ...tempoh,
+            };
+            await conn.query(
+                `INSERT INTO log_edit_transaksi (transaksi_id, diedit_oleh, sebelum, selepas) VALUES (?, ?, ?, ?)`,
+                [id, req.user.no_kp, JSON.stringify(sebelum), JSON.stringify(selepas)]
+            );
 
-        // Log perubahan — simpan sebelum & selepas
-        const sebelum = {
-            jenis_aliran:     rekod.jenis_aliran,
-            kategori:         rekod.kategori,
-            amaun:            parseFloat(rekod.amaun),
-            nota:             rekod.nota || null,
-            rujukan:          rekod.rujukan || null,
-            penerima_bayaran: rekod.penerima_bayaran || null,
-            no_kp_pihak:      rekod.no_kp_pihak || null,
-            tarikh:           rekod.tarikh_asal,
-        };
-        const selepas = {
-            jenis_aliran:     jenis_aliran,
-            kategori:         kategori,
-            amaun:            parseFloat(amaun),
-            nota:             nota || null,
-            rujukan:          rujukan || null,
-            penerima_bayaran: penerima_bayaran || null,
-            no_kp_pihak:      kpPihakUpdate,
-            tarikh:           tarikh || rekod.tarikh_asal,
-        };
-        await db.query(
-            `INSERT INTO log_edit_transaksi (transaksi_id, diedit_oleh, sebelum, selepas) VALUES (?, ?, ?, ?)`,
-            [id, req.user.no_kp, JSON.stringify(sebelum), JSON.stringify(selepas)]
-        );
-
-        return res.status(200).json({ success: true, message: 'Rekod berjaya dikemaskini.' });
+            return { padam, info, tempoh };
+        });
+        for (const fail of hasil.padam) fs.unlink(path.join(__dirname, '../public', fail), () => {});
+        return res.status(200).json({
+            success: true, message: 'Rekod berjaya dikemas kini.' + mesejNombor(hasil.info),
+            ...hasil.tempoh, ...hasil.info,
+        });
     } catch (error) {
         console.error('[KEWANGAN] kemaskiniTransaksi:', error.message);
         return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Ralat mengemaskini rekod.' });

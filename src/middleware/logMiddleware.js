@@ -18,7 +18,7 @@ export const requestLogger = (req, res, next) => {
         const statusCode = res.statusCode;
 
         // Jangan salin kandungan hebahan dan HTML pratonton ke dalam log setiap kali panel dimuatkan.
-        const details = req.originalUrl.startsWith('/api/admin/hebahan') ? {
+        const details = /^\/api\/(admin\/(hebahan|yuran-manual)|bayaran\/(yuran-manual|sejarah-yuran|chip|cipta-bil|semak-status))/.test(req.originalUrl) ? {
             statusCode, pentadbir: req.user?.id, id: responseBody.id, ujian: req.body?.ujian
         } : {
             requestBody: req.body,

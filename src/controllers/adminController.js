@@ -4,7 +4,8 @@ import bcrypt from 'bcryptjs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { janaNoAhliBaru } from '../utils/keahlianHelper.js';
+import { bacaBil, simpanStatusBil } from '../utils/semakanBil.js';
+import { transaksiAhli } from '../utils/nomborAhli.js';
 import { semakStatusBerbayar } from '../utils/keahlianHelper.js';
 import sendEmail from '../utils/sendEmail.js';
 import { ccPengurusan } from '../config/kelab.js';
@@ -517,7 +518,7 @@ export const senaraiSemuaAhli = async (req, res) => {
             ? error.code : 'SENARAI_AHLI_GAGAL';
         // Simpan petunjuk skema dalam log dalaman sahaja, tanpa SQL atau nilai ahli.
         const field = code === 'ER_BAD_FIELD_ERROR'
-            ? error.sqlMessage?.match(/^Unknown column '((?:u|p|sb|yuran_manual)\.[a-z_]+)'/i)?.[1]
+            ? error.sqlMessage?.match(/^Unknown column '((?:u|p|sb|m|yuran_manual)\.[a-z_]+)'/i)?.[1]
             : undefined;
         const table = code === 'ER_NO_SUCH_TABLE'
             ? error.sqlMessage?.match(/^Table '(?:[^']+\.)?(users|penempatan|sejarah_bayaran|transaksi_kewangan)'/i)?.[1]
@@ -573,31 +574,40 @@ export const kemaskiniAhli = async (req, res) => {
     }
 };
 
+// Profil 360 hanya meminta nombor. Status yuran dan pilihan potongan kekal.
+export const janaNoAhliIndividu = async (req, res) => {
+    const kp = req.body?.no_kp;
+    if (typeof kp !== 'string' || !kp.trim()) {
+        return res.status(400).json({ success: false, message: 'No. KP ahli diperlukan.' });
+    }
+    try {
+        const ahli = await transaksiAhli(db, kp.trim(), (_, info) => info);
+        return res.status(200).json({ success: true, ...ahli });
+    } catch (error) {
+        if (!error.status) console.error('[AHLI] Gagal menjana nombor ahli:', error.code);
+        return res.status(error.status || 500).json({
+            success: false, message: error.status ? error.message : 'Nombor ahli gagal dijana.',
+        });
+    }
+};
+
 // Daftar ahli secara manual (untuk Biro Angkasa / pendaftaran admin)
 // Jana no_ahli automatik jika belum ada.
 export const daftarAhliManual = async (req, res) => {
     const { no_kp, yuran_bulanan, jenis_potongan } = req.body;
     try {
-        const [wujud] = await db.query(`SELECT no_ahli FROM users WHERE no_kp = ?`, [no_kp]);
-        if (wujud.length === 0) {
-            return res.status(400).json({ success: false, message: "Kakitangan tiada dalam jadual users." });
-        }
-
-        // Jana no_ahli jika belum ada
-        let noAhli = wujud[0].no_ahli;
-        if (!noAhli || String(noAhli).trim() === '') {
-            noAhli = await janaNoAhliBaru();
-        }
-
-        await db.query(
-            `UPDATE users 
-             SET yuran_kelab_bulanan = ?, jenis_potongan = ?, no_ahli = ?, status_ahli = 'aktif' 
-             WHERE no_kp = ?`,
-            [yuran_bulanan || null, jenis_potongan || 'Potongan Biro angkasa', noAhli, no_kp]
-        );
+        if (!no_kp) return res.status(400).json({ success: false, message: 'Pilih ahli.' });
+        const noAhli = await transaksiAhli(db, no_kp, async (conn, ahli) => {
+            await conn.query(
+                "UPDATE users SET yuran_kelab_bulanan = ?, jenis_potongan = ?, status_ahli = 'aktif' WHERE no_kp = ?",
+                [yuran_bulanan || null, jenis_potongan || 'Potongan Biro angkasa', no_kp]
+            );
+            return ahli.no_ahli;
+        });
 
         res.status(200).json({ success: true, message: "Ahli berjaya didaftarkan secara manual!", no_ahli: noAhli });
     } catch (error) {
+        if (error.status) return res.status(error.status).json({ success: false, message: error.message });
         console.error("Ralat Daftar Manual:", error);
         res.status(500).json({ success: false, message: "Ralat pangkalan data." });
     }
@@ -620,9 +630,7 @@ export const janaNoAhliBiroPukal = async (req, res) => {
 
         let dijana = 0;
         for (const ahli of senarai) {
-            const noAhli = await janaNoAhliBaru(); // ambil MAX semasa + 1 setiap kali
-            await db.query(`UPDATE users SET no_ahli = ? WHERE no_kp = ?`, [noAhli, ahli.no_kp]);
-            dijana++;
+            if (await transaksiAhli(db, ahli.no_kp, (_, info) => info.dijana)) dijana++;
         }
 
         res.status(200).json({ success: true, message: `${dijana} nombor ahli Biro Angkasa berjaya dijana.`, dijana });
@@ -737,12 +745,7 @@ export const tambahStaffBulk = async (req, res) => {
                 [s.no_kp, nama, gred, penempatanId, jawatan]
             );
 
-            // Jana no_ahli jika belum ada
-            const [[u]] = await db.query(`SELECT no_ahli FROM users WHERE no_kp = ?`, [s.no_kp]);
-            if (!u.no_ahli || String(u.no_ahli).trim() === '') {
-                const noAhli = await janaNoAhliBaru();
-                await db.query(`UPDATE users SET no_ahli = ? WHERE no_kp = ?`, [noAhli, s.no_kp]);
-            }
+            await transaksiAhli(db, s.no_kp, (_, info) => info.no_ahli);
 
             berjaya++;
         }
@@ -761,33 +764,67 @@ export const tambahStaffBulk = async (req, res) => {
 // ==========================================
 // 5. RESIT PEMBAYARAN KESELURUHAN (ADMIN)
 // ==========================================
+// Imbas secara berkelompok supaya kegagalan satu bil tidak menghalang bil lain.
+export const imbasBilFPX = async (req, res) => {
+    const kod = req.body?.billcodes;
+    if (!Array.isArray(kod) || !kod.length || kod.length > 3 ||
+        !kod.every(k => typeof k === 'string' && /^[a-zA-Z0-9]{1,50}$/.test(k))) {
+        return res.status(400).json({ success: false, message: 'Pilih sehingga tiga kod bil untuk setiap semakan.' });
+    }
+    try {
+        const [rows] = await db.query(`
+            SELECT 'YURAN' jenis, billCode FROM sejarah_bayaran
+            WHERE gerbang='TOYYIBPAY' AND status IN ('PENDING', 'GAGAL') AND billCode IN (?)
+            UNION ALL
+            SELECT 'KEDAI' jenis, billCode FROM pesanan_kedai
+            WHERE status_pesanan IN ('PENDING', 'DIBATALKAN') AND billCode IN (?)
+        `, [kod, kod]);
+        const data = await Promise.all(rows.map(async ({ jenis, billCode }) => {
+            try {
+                const status_bil = await bacaBil(billCode);
+                await simpanStatusBil(db, jenis, billCode, status_bil);
+                return { billCode, status_bil };
+            } catch {
+                return { billCode, status_bil: 'TIDAK_PASTI' };
+            }
+        }));
+        return res.json({ success: true, data });
+    } catch (error) {
+        console.error('[FPX] Ralat imbasan:', error.code);
+        return res.status(500).json({ success: false, message: 'Semakan bil gagal.' });
+    }
+};
+
 export const getAllResitBayaran = async (req, res) => {
     try {
         const query = `
-            SELECT billCode, amaun, status, keterangan, 
+            SELECT billCode, gerbang, amaun, status, status_bil, keterangan,
                    DATE_FORMAT(tarikh_cipta, '%d-%m-%Y %h:%i %p') AS tarikh,
                    tarikh_cipta, nama_penuh, no_kp, email, no_tel, no_ahli
             FROM (
                 SELECT 
-                    sb.billCode, sb.amaun, sb.status, sb.keterangan, sb.tarikh_cipta,
+                    sb.billCode, sb.gerbang, sb.amaun, sb.status, sb.status_bil, sb.keterangan, sb.tarikh_cipta,
                     u.nama_pegawai AS nama_penuh, u.no_kp, u.emel AS email, u.phone AS no_tel, u.no_ahli
                 FROM sejarah_bayaran sb
-                LEFT JOIN users u ON sb.no_kp = u.no_kp
-                
+                LEFT JOIN users u ON CONVERT(sb.no_kp USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                    = CONVERT(u.no_kp USING utf8mb4) COLLATE utf8mb4_unicode_ci
+
                 UNION ALL
                 
                 SELECT 
-                    pk.billCode, pk.jumlah_keseluruhan AS amaun, 
+                    pk.billCode, 'TOYYIBPAY' AS gerbang, pk.jumlah_keseluruhan AS amaun,
                     CASE 
                         WHEN pk.status_pesanan IN ('DIBAYAR','DIPROSES','SELESAI') THEN 'BERJAYA'
                         WHEN pk.status_pesanan = 'DIBATALKAN' THEN 'GAGAL'
                         ELSE pk.status_pesanan 
-                    END AS status, 
+                    END AS status,
+                    CASE WHEN pk.status_pesanan IN ('PENDING','DIBATALKAN') THEN pk.status_bil END AS status_bil,
                     CONCAT('Pembelian Kedai (Pesanan #', pk.id, ')') AS keterangan, 
                     pk.tarikh_pesanan AS tarikh_cipta,
                     u.nama_pegawai AS nama_penuh, u.no_kp, u.emel AS email, u.phone AS no_tel, u.no_ahli
                 FROM pesanan_kedai pk
-                LEFT JOIN users u ON pk.no_kp = u.no_kp
+                LEFT JOIN users u ON CONVERT(pk.no_kp USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                    = CONVERT(u.no_kp USING utf8mb4) COLLATE utf8mb4_unicode_ci
                 WHERE pk.billCode IS NOT NULL
             ) AS gabungan
             ORDER BY tarikh_cipta DESC
